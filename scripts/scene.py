@@ -187,7 +187,7 @@ def main():
         torque = 0.2 * ori_error - 0.04 * gripper.data.root_ang_vel_w
         torques[:, 0] = quat_rotate_inverse(gripper.data.root_quat_w, torque)
 
-        gripper.permanent_wrench_composer.set_forces_and_torques(forces, torques)
+        gripper.set_external_force_and_torque(forces, torques)
         pos_target = torch.where((state == 1).unsqueeze(1), gripper_close, gripper_rest)
         gripper.set_joint_position_target(pos_target)
         

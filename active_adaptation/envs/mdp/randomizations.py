@@ -487,7 +487,7 @@ class push(Randomization):
             push_forces[:, :, 0].uniform_(*self.force_range)
             push_forces[:, :, 1].uniform_(*self.force_range)
             self.forces = torch.where(i, push_forces * self.default_mass_total, self.forces * self.decay)
-        self.asset.permanent_wrench_composer.set_forces_and_torques(self.forces, self.torques, body_ids=self.body_indices)
+        self.asset.set_external_force_and_torque(self.forces, self.torques, body_ids=self.body_indices)
 
     def debug_draw(self):
         self.env.debug_draw.vector(
@@ -516,7 +516,7 @@ class drag(Randomization):
         lin_vel = self.asset.data.body_lin_vel_w[:, self.body_indices]
         drag_forces = - lin_vel * self.drag_coeffs
         self.forces = drag_forces * self.default_mass_total
-        self.asset.permanent_wrench_composer.set_forces_and_torques(self.forces, self.torques, body_ids=self.body_indices)
+        self.asset.set_external_force_and_torque(self.forces, self.torques, body_ids=self.body_indices)
 
     def debug_draw(self):
         self.env.debug_draw.vector(
@@ -566,7 +566,7 @@ class stumble(Randomization):
         forces_b = self.asset._external_force_b.clone()
         torques_b = self.asset._external_torque_b.clone()
         forces_b[:, self.body_ids] += friction_forces
-        self.asset.permanent_wrench_composer.set_forces_and_torques(forces_b, torques_b)
+        self.asset.set_external_force_and_torque(forces_b, torques_b)
 
     def debug_draw(self):
         self.env.debug_draw.vector(
@@ -627,7 +627,7 @@ class pull(Randomization):
     def step(self, substep):
         force =  self.axis * self.drag_magnitude
         self.forces[:] = torch.where(self.apply_drag, force, torch.zeros_like(self.forces))
-        self.asset.permanent_wrench_composer.set_forces_and_torques(
+        self.asset.set_external_force_and_torque(
             quat_rotate_inverse(self.asset.data.root_quat_w, self.forces).unsqueeze(1),
             torch.zeros_like(force).unsqueeze(1), body_ids=[0])
 
