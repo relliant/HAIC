@@ -42,14 +42,22 @@ class JointPosition(ActionManager):
         min_delay: int = 0,
         max_delay: int = 0,
         alpha: float | Tuple[float, float] = 0.5,
+        strict: bool = True,
+        require_all_joints: bool = False,
         **kwargs,
     ):
         super().__init__(env)
         self.joint_ids, self.joint_names, self.action_scaling = (
             string_utils.resolve_matching_names_values(
-                dict(action_scaling), self.asset.joint_names
+                dict(action_scaling), self.asset.joint_names, strict=strict
             )
         )
+        if require_all_joints and set(self.joint_names) != set(self.asset.joint_names):
+            missing_joint_names = sorted(set(self.asset.joint_names) - set(self.joint_names))
+            raise ValueError(
+                "Action scaling does not cover all robot joints. "
+                f"Missing joints: {missing_joint_names}"
+            )
         self.action_scaling = torch.tensor(self.action_scaling, device=self.device)
         self.action_dim = len(self.joint_ids)
 

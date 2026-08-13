@@ -2,12 +2,14 @@ import os
 
 from .objects import *
 from .g1 import *
+from .tienkung import *
 
 
 ASSET_PATH = os.path.dirname(__file__)
 
 ROBOTS = {
     "g1": G1_CYLINDER_CFG,
+    "tienkung": TIENKUNG_CFG,
 }
 
 OBJECTS = {
@@ -36,4 +38,3 @@ def get_asset_meta(asset: Articulation):
     for actuator_name, actuator in asset.actuators.items():
         meta["actuators"][actuator_name] = actuator.cfg.to_dict()
     return meta
-

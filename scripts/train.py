@@ -59,6 +59,7 @@ def main(cfg: DictConfig):
     setproctitle(run.name)
 
     cfg_save_path = os.path.join(run.dir, "cfg.yaml")
+    os.makedirs(run.dir, exist_ok=True)
     OmegaConf.save(cfg, cfg_save_path)
     run.save(cfg_save_path, policy="now")
     run.save(os.path.join(run.dir, "config.yaml"), policy="now")
@@ -211,4 +212,3 @@ def main(cfg: DictConfig):
 
 if __name__ == "__main__":
     main()
-

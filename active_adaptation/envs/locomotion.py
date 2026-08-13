@@ -81,7 +81,7 @@ class SimpleEnv(_Env):
                     texture_file=f"{ISAAC_NUCLEUS_DIR}/Materials/Textures/Skies/PolyHaven/kloofendal_43d_clear_puresky_4k.hdr",
                 ),
             )
-            scene_cfg.robot: ArticulationCfg = ROBOTS[self.cfg.robot.name]
+            scene_cfg.robot: ArticulationCfg = ROBOTS[self.cfg.robot.name].copy()
             
             if hasattr(self.cfg.robot, 'override_params'):
                 from active_adaptation.utils import update_class_from_dict
@@ -89,7 +89,27 @@ class SimpleEnv(_Env):
             
             scene_cfg.robot.prim_path = "{ENV_REGEX_NS}/Robot"
             robot_type = self.cfg.robot.get("robot_type", self.cfg.robot.name)
-            scene_cfg.robot.spawn.usd_path = scene_cfg.robot.spawn.usd_path.format(ROBOT_TYPE=robot_type)
+            for path_attr in ("usd_path", "asset_path"):
+                if hasattr(scene_cfg.robot.spawn, path_attr):
+                    asset_path = getattr(scene_cfg.robot.spawn, path_attr)
+                    if isinstance(asset_path, str):
+                        setattr(
+                            scene_cfg.robot.spawn,
+                            path_attr,
+                            asset_path.format(ROBOT_TYPE=robot_type),
+                        )
+
+            for body_name in self.cfg.robot.get("end_effector_collision_bodies", []):
+                collision_cfg = AssetBaseCfg(
+                    prim_path=f"{{ENV_REGEX_NS}}/Robot/{body_name}/haic_collision",
+                    spawn=sim_utils.SphereCfg(
+                        radius=self.cfg.robot.get("end_effector_collision_radius", 0.05),
+                        collision_props=sim_utils.CollisionPropertiesCfg(
+                            collision_enabled=True,
+                        ),
+                    ),
+                )
+                setattr(scene_cfg, f"{body_name}_collision", collision_cfg)
 
             # if self.cfg.command._target_ == "active_adaptation.envs.mdp.commands.hdmi.command.RobotObjectTracking":
             if "object_asset_name" in self.cfg.command:
@@ -174,7 +194,10 @@ class SimpleEnv(_Env):
 
             scene_cfg.terrain = TERRAINS[self.cfg.terrain]
             scene_cfg.contact_forces = ContactSensorCfg(
-                prim_path="{ENV_REGEX_NS}/Robot/.*(ankle_roll|wrist_.*)_link", 
+                prim_path=self.cfg.robot.get(
+                    "contact_sensor_prim_path",
+                    "{ENV_REGEX_NS}/Robot/.*(ankle_roll|wrist_.*)_link",
+                ),
                 history_length=3,
                 track_air_time=True
             )
@@ -185,24 +208,28 @@ class SimpleEnv(_Env):
                 from isaaclab.sensors.ray_caster import patterns, MultiMeshRayCasterCfg
 
                 # Build mesh_prim_paths: ground (static, no transform tracking) + per-env objects (dynamic)
+                robot_camera_mesh_prim_exprs = self.cfg.robot.get(
+                    "camera_mesh_prim_exprs",
+                    [
+                        "{ENV_REGEX_NS}/Robot/.*(hip_.*|wrist_.*|shoulder_.*)_link",
+                        "{ENV_REGEX_NS}/Robot/.*elbow_link",
+                    ],
+                )
                 mesh_prim_paths = [
                     MultiMeshRayCasterCfg.RaycastTargetCfg(
                         prim_expr="/World/ground",
                         is_shared=True,
                         track_mesh_transforms=False,
                     ),
-                    # Robot links — needed so the camera can "see" the robot's own hands and legs
-                    MultiMeshRayCasterCfg.RaycastTargetCfg(
-                        prim_expr="{ENV_REGEX_NS}/Robot/.*(hip_.*|wrist_.*|shoulder_.*)_link",
-                        is_shared=False,
-                        track_mesh_transforms=True,
-                    ),
-                    MultiMeshRayCasterCfg.RaycastTargetCfg(
-                        prim_expr="{ENV_REGEX_NS}/Robot/.*elbow_link",
-                        is_shared=False,
-                        track_mesh_transforms=True,
-                    ),
                 ]
+                mesh_prim_paths.extend(
+                    MultiMeshRayCasterCfg.RaycastTargetCfg(
+                        prim_expr=prim_expr,
+                        is_shared=False,
+                        track_mesh_transforms=True,
+                    )
+                    for prim_expr in robot_camera_mesh_prim_exprs
+                )
 
                 # Add object if present — each env has its own moving object
                 if "object_asset_name" in self.cfg.command:
@@ -229,7 +256,9 @@ class SimpleEnv(_Env):
                 # Use NoisyGroupedRayCasterCamera to support multiple mesh targets
                 camera_dr = self.cfg.get("camera_dr", {})
                 ray_camera = NoisyGroupedRayCasterCameraCfg(
-                    prim_path="{ENV_REGEX_NS}/Robot/torso_link",
+                    prim_path=self.cfg.robot.get(
+                        "camera_prim_path", "{ENV_REGEX_NS}/Robot/torso_link"
+                    ),
                     mesh_prim_paths=mesh_prim_paths,  # type: ignore[arg-type]
                     offset=NoisyGroupedRayCasterCameraCfg.OffsetCfg(
                         # D435 camera position relative to torso_link
@@ -397,5 +426,3 @@ class SimpleEnv(_Env):
                     size=1.0,
                     color=(1.0, 0.0, 0.0, 0.5)  # red with transparency
                 )
-
-

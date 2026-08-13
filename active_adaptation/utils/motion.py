@@ -162,6 +162,17 @@ class MotionData(TensorClass):
     joint_vel: torch.Tensor
 
 class MotionDataset:
+    DEFAULT_CONTACT_BODY_NAMES = [
+        "left_ankle_roll_link",
+        "right_ankle_roll_link",
+        "left_wrist_roll_link",
+        "left_wrist_pitch_link",
+        "left_wrist_yaw_link",
+        "right_wrist_roll_link",
+        "right_wrist_pitch_link",
+        "right_wrist_yaw_link",
+    ]
+
     def __init__(
         self,
         body_names: List[str],
@@ -170,18 +181,15 @@ class MotionDataset:
         starts: List[int],
         ends: List[int],
         data: MotionData,
+        contact_body_names: List[str] | None = None,
     ):
         self.body_names = body_names
         self.joint_names = joint_names
-        self.contact_body_names = [
-            "left_ankle_roll_link",
-            "right_ankle_roll_link", 
-            "left_wrist_roll_link", 
-            "left_wrist_pitch_link", 
-            "left_wrist_yaw_link", 
-            "right_wrist_roll_link", 
-            "right_wrist_pitch_link", 
-            "right_wrist_yaw_link"]
+        self.contact_body_names = (
+            contact_body_names
+            if contact_body_names is not None
+            else self.DEFAULT_CONTACT_BODY_NAMES.copy()
+        )
         self.motion_paths = motion_paths
         self.starts = torch.as_tensor(starts)
         self.ends = torch.as_tensor(ends)
@@ -250,6 +258,18 @@ class MotionDataset:
         for i, meta in enumerate(metas[1:], 1):
             if meta["joint_names"] != metas[0]["joint_names"] or meta["fps"] != metas[0]["fps"]:
                 raise ValueError(f"meta.json in {motion_paths[i]} differs from {motion_paths[0]}")
+        contact_body_names = metas[0].get(
+            "contact_body_names", cls.DEFAULT_CONTACT_BODY_NAMES
+        )
+        for i, meta in enumerate(metas[1:], 1):
+            other_contact_body_names = meta.get(
+                "contact_body_names", cls.DEFAULT_CONTACT_BODY_NAMES
+            )
+            if other_contact_body_names != contact_body_names:
+                raise ValueError(
+                    f"contact_body_names in {motion_paths[i]} differs from "
+                    f"{motion_paths[0]}"
+                )
         # Build canonical body_names as ordered union across all metas
         canonical_body_names = list(metas[0]["body_names"])
         for meta in metas[1:]:
@@ -310,6 +330,12 @@ class MotionDataset:
 
         for i, (motion, motion_meta) in enumerate(zip(motions, metas)):
             motion_length = motion["body_pos_w"].shape[0]
+            if "body_contact" in motion and motion["body_contact"].shape[-1] != len(contact_body_names):
+                raise ValueError(
+                    f"body_contact in {motion_paths[i]} has "
+                    f"{motion['body_contact'].shape[-1]} columns, expected "
+                    f"{len(contact_body_names)} from contact_body_names"
+                )
             step[start_idx: start_idx + motion_length] = torch.arange(motion_length)
             motion_id[start_idx:start_idx + motion_length] = i
 
@@ -349,6 +375,7 @@ class MotionDataset:
             starts=starts,
             ends=ends,
             data=data,
+            contact_body_names=contact_body_names,
         )
 
     @property

@@ -755,6 +755,7 @@ class RobotObjectTracking(RobotTracking):
         motion_meta = {
             "joint_names": self.asset.joint_names,
             "body_names": self.asset.body_names + object_asset_names,
+            "contact_body_names": self.dataset.contact_body_names,
             "fps": int(1/self.env.step_dt),
         }
         save_dir = "record_motion"

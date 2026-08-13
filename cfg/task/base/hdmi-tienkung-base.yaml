@@ -1,0 +1,135 @@
+# @package task
+defaults:
+  - hdmi-base
+  - _self_
+
+robot:
+  name: tienkung
+  robot_type: tienkung
+  # The URDF hand links are tracking frames without geometry. Add contact shapes at them.
+  end_effector_collision_bodies: [left_hand, right_hand]
+  end_effector_collision_radius: 0.05
+  contact_sensor_prim_path: "{ENV_REGEX_NS}/Robot/(ankle_roll_[lr]_link|left_hand|right_hand)"
+  camera_prim_path: "{ENV_REGEX_NS}/Robot/head"
+  camera_mesh_prim_exprs:
+    - "{ENV_REGEX_NS}/Robot/(hip_.*|shoulder_.*|elbow_pitch_.*|ankle_.*)_link"
+    - "{ENV_REGEX_NS}/Robot/(left_hand|right_hand)"
+
+action:
+  # The inherited dictionary also contains G1-only patterns; ignore unmatched entries.
+  strict: false
+  require_all_joints: true
+  action_scaling:
+    hip_yaw_.*_joint: 0.55
+    hip_roll_.*_joint: 0.35
+    hip_pitch_.*_joint: 0.55
+    knee_pitch_.*_joint: 0.35
+    ankle_pitch_.*_joint: 0.44
+    ankle_roll_.*_joint: 0.44
+    shoulder_pitch_.*_joint: 0.44
+    shoulder_roll_.*_joint: 0.44
+    shoulder_yaw_.*_joint: 0.44
+    elbow_pitch_.*_joint: 0.44
+
+command:
+  tracking_keypoint_names:
+    - "hip_(pitch|yaw)_[lr]_link"
+    - "knee_pitch_[lr]_link"
+    - "ankle_roll_[lr]_link"
+    - "pelvis"
+    - "shoulder_pitch_[lr]_link"
+    - "elbow_pitch_[lr]_link"
+    - "(left|right)_hand"
+  tracking_joint_names:
+    - "hip_.*_[lr]_joint"
+    - "knee_pitch_[lr]_joint"
+    - "ankle_.*_[lr]_joint"
+    - "shoulder_.*_[lr]_joint"
+    - "elbow_pitch_[lr]_joint"
+  root_body_name: pelvis
+  contact_eef_body_name: [left_hand, right_hand]
+  contact_frc_eef_body_name: [left_hand, right_hand]
+
+observation:
+  priv:
+    body_pos_b:  {body_names: "ankle_roll_[lr]_link"}
+    body_vel_b:  {body_names: "ankle_roll_[lr]_link"}
+    body_height: {body_names: ["ankle_roll_[lr]_link", pelvis]}
+
+reward:
+  tracking:
+    tracking_upper_body_pos(keypoint_pos_tracking_local_product):
+      body_names: ["shoulder_pitch_[lr]_link", "elbow_pitch_[lr]_link", "(left|right)_hand"]
+      weight: 0.5
+      sigma: 0.5
+    tracking_upper_body_ori(keypoint_ori_tracking_local_product):
+      body_names: ["shoulder_pitch_[lr]_link", "elbow_pitch_[lr]_link", "(left|right)_hand"]
+      weight: 0.5
+      sigma: 1.0
+    tracking_lower_body_pos(keypoint_pos_tracking_local_product):
+      body_names: ["hip_pitch_[lr]_link", "knee_pitch_[lr]_link", "ankle_roll_[lr]_link"]
+      weight: 0.5
+      sigma: 0.5
+    tracking_lower_body_ori(keypoint_ori_tracking_local_product):
+      body_names: ["hip_pitch_[lr]_link", "knee_pitch_[lr]_link", "ankle_roll_[lr]_link"]
+      weight: 0.5
+      sigma: 1.0
+    tracking_root_pos(keypoint_pos_tracking_product):
+      body_names: [pelvis]
+      weight: 0.5
+      sigma: 0.5
+    tracking_root_ori(keypoint_ori_tracking_product):
+      body_names: [pelvis]
+      weight: 0.5
+      sigma: 0.5
+    tracking_body_linvel(keypoint_lin_vel_tracking_product):
+      body_names: [pelvis, "hip_yaw_[lr]_link", "knee_pitch_[lr]_link", "ankle_roll_[lr]_link", "shoulder_pitch_[lr]_link", "elbow_pitch_[lr]_link", "(left|right)_hand"]
+      weight: 0.5
+      sigma: 0.5
+    tracking_body_angvel(keypoint_ang_vel_tracking_product):
+      body_names: [pelvis, "hip_yaw_[lr]_link", "knee_pitch_[lr]_link", "ankle_roll_[lr]_link", "shoulder_pitch_[lr]_link", "elbow_pitch_[lr]_link", "(left|right)_hand"]
+      weight: 0.5
+      sigma: 2.5
+    joint_pos_tracking_product:
+      joint_names: ["hip_.*_[lr]_joint", "knee_pitch_[lr]_joint", "shoulder_.*_[lr]_joint", "elbow_pitch_[lr]_joint"]
+      weight: 0.5
+      sigma: 0.25
+    joint_vel_tracking_product:
+      joint_names: ["hip_.*_[lr]_joint", "knee_pitch_[lr]_joint", "shoulder_.*_[lr]_joint", "elbow_pitch_[lr]_joint"]
+      weight: 0.5
+      sigma: 2.5
+  feet:
+    impact_force_l2: {weight: 1.0, enabled: true, body_names: "ankle_roll_[lr]_link"}
+    feet_slip: {weight: 0.5, tolerance: 0.0, enabled: true, body_names: "ankle_roll_[lr]_link"}
+    feet_air_time: {weight: 1.0, enabled: false, body_names: "ankle_roll_[lr]_link", thres: 0.3, soft_discount: 1.0}
+    feet_air_lift: {weight: 1.0, enabled: false, body_names: "ankle_roll_[lr]_link", low_thres: 0.10, high_thres: 0.18, sigma: 1.0}
+    feet_contact: {weight: 1.0, enabled: false, body_names: "ankle_roll_[lr]_link", sigma: 0.25}
+  debug:
+    feet_air_time: {weight: 5.0, enabled: false, body_names: "ankle_roll_[lr]_link", thres: 0.2, soft_discount: 1.0}
+    feet_contact_count: {weight: 1.0, enabled: false, body_names: "ankle_roll_[lr]_link"}
+    body_pos_error_local(keypoint_pos_error_local):
+      body_names: ["hip_pitch_[lr]_link", "knee_pitch_[lr]_link", "ankle_roll_[lr]_link", "shoulder_pitch_[lr]_link", "elbow_pitch_[lr]_link", "(left|right)_hand"]
+      weight: 1.0
+      enabled: false
+    body_ori_error_local(keypoint_ori_error_local):
+      body_names: ["hip_pitch_[lr]_link", "knee_pitch_[lr]_link", "ankle_roll_[lr]_link", "shoulder_pitch_[lr]_link", "elbow_pitch_[lr]_link", "(left|right)_hand"]
+      weight: 1.0
+      enabled: false
+    joint_pos_error:
+      joint_names: ["hip_.*_[lr]_joint", "knee_pitch_[lr]_joint", "shoulder_.*_[lr]_joint", "elbow_pitch_[lr]_joint"]
+      weight: 1.0
+      enabled: false
+
+randomization:
+  perturb_body_materials:
+    body_names: ["ankle_roll_[lr]_link", left_hand, right_hand]
+    static_friction_range: [0.3, 1.6]
+    dynamic_friction_range: [0.3, 1.2]
+    restitution_range: [0.0, 0.2]
+  perturb_body_com:
+    body_names: [pelvis]
+    com_range: [-0.02, 0.02]
+
+termination:
+  cum_body_pos_error: {body_names: pelvis, min_steps: 25, threshold: 0.5}
+  cum_body_ori_error: {body_names: pelvis, min_steps: 25, threshold: 1.2}
