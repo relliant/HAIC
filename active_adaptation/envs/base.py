@@ -122,7 +122,7 @@ class _Env(EnvBase):
     2024.10.10
     - disable delay
     - refactor flipping
-    - no longer recompute observation upon reset
+    - compute an initial observation after reset so reset state and policy input are synchronized
 
     """
     def __init__(self, cfg):
@@ -386,8 +386,17 @@ class _Env(EnvBase):
         self.episode_length_buf[env_ids] = 0
         for callback in self._reset_callbacks:
             callback(env_ids)
+        # Observation reset hooks initialize history/noise buffers, while their regular update
+        # hooks derive values from the newly written simulator state.  Run those updates once so
+        # object and reference observations are also valid on the first policy call.
+        for group in self.observation_funcs.values():
+            for observation in group.funcs.values():
+                observation.update()
         tensordict = TensorDict({}, self.num_envs, device=self.device)
-        tensordict.update(self.observation_spec.zero())
+        # Reset callbacks have synchronized the command/reference state and action history.
+        # Compute the initial observation now so the first policy action corresponds to the
+        # pose already written into the simulator.
+        self._compute_observation(tensordict)
         end = time.perf_counter()
         self.reset_time = self.reset_time * self._stats_ema_decay + (end - start)
         return tensordict

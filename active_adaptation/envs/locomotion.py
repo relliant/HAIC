@@ -304,12 +304,25 @@ class SimpleEnv(_Env):
                 device=f"cuda:{active_adaptation.get_local_rank()}"
             )
             
-            # slightly reduces GPU memory usage
-            # sim_cfg.physx.gpu_max_rigid_contact_count = 2**21
-            # sim_cfg.physx.gpu_max_rigid_patch_count = 2**21
-            sim_cfg.physx.gpu_found_lost_pairs_capacity = 2538320*5 # 2**20
-            sim_cfg.physx.gpu_found_lost_aggregate_pairs_capacity = 61999079*4 + 2**24 # 2**26
-            sim_cfg.physx.gpu_total_aggregate_pairs_capacity = 2**23*5
+            # GPU pair buffers are reserved up front. Scale the training-sized
+            # capacities down for play/eval while keeping Isaac Lab defaults as
+            # conservative lower bounds.
+            physx_capacity_specs = {
+                "gpu_found_lost_pairs_capacity": (2**21, 2538320 * 5),
+                "gpu_found_lost_aggregate_pairs_capacity": (2**25, 61999079 * 4 + 2**24),
+                "gpu_total_aggregate_pairs_capacity": (2**21, 2**23 * 5),
+            }
+            capacity_scale = min(max(int(self.cfg.num_envs), 1) / 4096.0, 1.0)
+            selected_capacities = {}
+            for name, (default_capacity, training_capacity) in physx_capacity_specs.items():
+                configured_capacity = self.cfg.sim.get(name, None)
+                if configured_capacity is None:
+                    capacity = max(default_capacity, int(training_capacity * capacity_scale))
+                else:
+                    capacity = int(configured_capacity)
+                setattr(sim_cfg.physx, name, capacity)
+                selected_capacities[name] = capacity
+            print(f"PhysX GPU pair capacities: {selected_capacities}")
             sim_cfg.physx.enable_stabilization = False
             # sim_cfg.physx.gpu_collision_stack_size = 2**25
             # sim_cfg.physx.gpu_heap_capacity = 2**24

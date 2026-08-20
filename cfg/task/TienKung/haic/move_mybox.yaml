@@ -16,14 +16,16 @@ command:
   # The directory must contain a TienKung-retargeted motion.npz and meta.json.
   data_path: data/motion/tienkung/mirobotA/box_1
   reset_range: [0, 100]
+  replay_motion: false
   object_asset_name: mybox
   object_body_name: mybox
   contact_eef_pos_offset:
-    - [0.0, 0.0, 0.0]
-    - [0.0, 0.0, 0.0]
+    - [0.00418, -0.02959, 0.00264]
+    - [0.00431, 0.02957, 0.00264]
+  # Object-local points on the inferred left and right box side faces.
   contact_target_pos_offset:
-    - [-0.05, 0.18, 0.03]
-    - [-0.05, -0.18, 0.03]
+    - [-0.12074, 0.18, 0.02954]
+    - [-0.09144, -0.18, 0.06543]
 
 observation:
   object_:
@@ -44,6 +46,6 @@ randomization:
 
 reward:
   feet:
-    feet_air_time: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", thres: 0.3, soft_discount: 1.0}
-    feet_air_lift: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", low_thres: 0.10, high_thres: 0.18, sigma: 1.0}
+    feet_air_time: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", thres: 0.6, soft_discount: 1.0}
+    feet_air_lift: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", low_thres: 0.2, high_thres: 0.4, sigma: 1.0}
     feet_contact: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", sigma: 0.25}

@@ -7,6 +7,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 from scipy.optimize import least_squares
+from scipy.signal import savgol_filter
 
 
 DEFAULT_MJCF = Path(
@@ -121,6 +122,399 @@ SOURCE_CONTACT_BODY_NAMES = [
     "right_wrist_yaw_link",
 ]
 
+SOURCE_HAND_BODY_NAMES = ["left_wrist_yaw_link", "right_wrist_yaw_link"]
+SOURCE_EEF_OFFSET = np.array([0.05, 0.0, 0.0], dtype=np.float64)
+
+
+def normalize_quaternions(quaternions: np.ndarray) -> np.ndarray:
+    output = np.asarray(quaternions, dtype=np.float64).copy()
+    output /= np.linalg.norm(output, axis=-1, keepdims=True).clip(min=1e-8)
+    for index in range(1, len(output)):
+        if np.dot(output[index - 1], output[index]) < 0.0:
+            output[index] *= -1.0
+    return output
+
+
+def quaternion_apply(quaternions: np.ndarray, vectors: np.ndarray) -> np.ndarray:
+    quaternions = np.asarray(quaternions)
+    vectors = np.asarray(vectors)
+    xyz = quaternions[..., 1:]
+    cross = np.cross(xyz, vectors)
+    return vectors + 2.0 * (quaternions[..., :1] * cross + np.cross(xyz, cross))
+
+
+def quaternion_apply_inverse(quaternions: np.ndarray, vectors: np.ndarray) -> np.ndarray:
+    inverse = np.asarray(quaternions).copy()
+    inverse[..., 1:] *= -1.0
+    return quaternion_apply(inverse, vectors)
+
+
+def contact_blend_weights(contact: np.ndarray, blend_frames: int) -> np.ndarray:
+    contact = np.asarray(contact, dtype=bool).reshape(-1)
+    weights = contact.astype(np.float64)
+    contact_frames = np.flatnonzero(contact)
+    if blend_frames <= 0 or not len(contact_frames):
+        return weights
+
+    frame_ids = np.arange(len(contact))
+    distance = np.min(np.abs(frame_ids[:, None] - contact_frames[None, :]), axis=1)
+    transition = np.clip(1.0 - distance / (blend_frames + 1.0), 0.0, 1.0)
+    transition = transition * transition * (3.0 - 2.0 * transition)
+    return np.maximum(weights, transition)
+
+
+def smooth_object_pose(
+    positions: np.ndarray,
+    quaternions: np.ndarray,
+    contact_weights: np.ndarray,
+    window: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    positions = np.asarray(positions, dtype=np.float64)
+    quaternions = normalize_quaternions(quaternions)
+    if window <= 2 or len(positions) < 3:
+        return positions, quaternions
+
+    window = min(window, len(positions) if len(positions) % 2 else len(positions) - 1)
+    if window < 3:
+        return positions, quaternions
+    if window % 2 == 0:
+        window -= 1
+
+    smoothed_positions = savgol_filter(positions, window, 2, axis=0, mode="interp")
+    smoothed_quaternions = savgol_filter(quaternions, window, 2, axis=0, mode="interp")
+    smoothed_quaternions = normalize_quaternions(smoothed_quaternions)
+
+    weight = np.asarray(contact_weights, dtype=np.float64)[:, None]
+    output_positions = positions + weight * (smoothed_positions - positions)
+    aligned_smoothed = np.where(
+        np.sum(quaternions * smoothed_quaternions, axis=-1, keepdims=True) < 0.0,
+        -smoothed_quaternions,
+        smoothed_quaternions,
+    )
+    output_quaternions = normalize_quaternions(
+        quaternions + weight * (aligned_smoothed - quaternions)
+    )
+    return output_positions, output_quaternions
+
+
+def smooth_trajectory(values: np.ndarray, window: int, polyorder: int = 2) -> np.ndarray:
+    """Smooth a time-major trajectory while preserving its shape and endpoints."""
+    values = np.asarray(values, dtype=np.float64)
+    if window <= 2 or len(values) < 3:
+        return values.copy()
+    window = min(window, len(values) if len(values) % 2 else len(values) - 1)
+    if window < 3:
+        return values.copy()
+    if window % 2 == 0:
+        window -= 1
+    polyorder = min(polyorder, window - 1)
+    return savgol_filter(values, window, polyorder, axis=0, mode="interp")
+
+
+def smooth_tienkung_qpos(
+    qpos: np.ndarray,
+    joint_qpos_indices: np.ndarray,
+    window: int,
+) -> np.ndarray:
+    """Smooth root and joints before FK so body and joint references stay consistent."""
+    output = np.asarray(qpos, dtype=np.float64).copy()
+    if window <= 2:
+        return output
+    output[:, :3] = smooth_trajectory(output[:, :3], window)
+    output[:, 3:7] = normalize_quaternions(
+        smooth_trajectory(output[:, 3:7], window)
+    )
+    output[:, joint_qpos_indices] = smooth_trajectory(
+        output[:, joint_qpos_indices], window
+    )
+    return output
+
+
+def interpolate_qpos(qpos: np.ndarray, sample_times: np.ndarray) -> np.ndarray:
+    """Interpolate free-root qpos while preserving quaternion normalization."""
+    sample_times = np.asarray(sample_times, dtype=np.float64)
+    lower = np.floor(sample_times).astype(np.int64)
+    upper = np.minimum(lower + 1, len(qpos) - 1)
+    alpha = (sample_times - lower)[:, None]
+    output = qpos[lower] + alpha * (qpos[upper] - qpos[lower])
+
+    quat_lower = qpos[lower, 3:7]
+    quat_upper = qpos[upper, 3:7]
+    quat_upper = np.where(
+        np.sum(quat_lower * quat_upper, axis=-1, keepdims=True) < 0.0,
+        -quat_upper,
+        quat_upper,
+    )
+    output[:, 3:7] = normalize_quaternions(
+        quat_lower + alpha * (quat_upper - quat_lower)
+    )
+    return output
+
+
+def stabilize_post_release_motion(
+    qpos: np.ndarray,
+    object_positions: np.ndarray,
+    object_quaternions: np.ndarray,
+    object_contact: np.ndarray,
+    time_scale: float,
+    hold_frames: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
+    """Slow the recovery after object release and finish with a static reference.
+
+    The Hermite time map starts with the source trajectory's original speed and
+    reaches zero speed at its final pose. The object continues at its original
+    rate so it can settle naturally while the robot recovers more slowly.
+    """
+    contact = np.asarray(object_contact).reshape(len(qpos), -1).any(axis=1)
+    release_frames = np.flatnonzero(contact[:-1] & ~contact[1:]) + 1
+    if not len(release_frames):
+        return (
+            qpos,
+            object_positions,
+            object_quaternions,
+            np.arange(len(qpos), dtype=np.int64),
+            {"enabled": False, "reason": "no_contact_release"},
+        )
+
+    release_frame = int(release_frames[-1])
+    source_duration = len(qpos) - 1 - release_frame
+    if source_duration <= 0:
+        return (
+            qpos,
+            object_positions,
+            object_quaternions,
+            np.arange(len(qpos), dtype=np.int64),
+            {"enabled": False, "reason": "release_at_final_frame"},
+        )
+
+    recovery_frames = max(
+        source_duration, int(round(source_duration * time_scale))
+    )
+    recovery_step = np.arange(recovery_frames + 1, dtype=np.float64)
+    phase = recovery_step / recovery_frames
+    h10 = phase**3 - 2.0 * phase**2 + phase
+    h01 = -2.0 * phase**3 + 3.0 * phase**2
+    source_offsets = h10 * recovery_frames + h01 * source_duration
+    source_times = release_frame + source_offsets
+
+    recovery_qpos = interpolate_qpos(qpos, source_times)
+    qpos_output = np.concatenate([qpos[:release_frame], recovery_qpos], axis=0)
+
+    # The released object follows the source trajectory at normal speed, then stays settled.
+    object_indices = np.minimum(
+        release_frame + np.arange(recovery_frames + 1), len(qpos) - 1
+    )
+    source_frame_indices = np.concatenate(
+        [np.arange(release_frame, dtype=np.int64), object_indices]
+    )
+    object_positions_output = object_positions[source_frame_indices]
+    object_quaternions_output = object_quaternions[source_frame_indices]
+
+    if hold_frames:
+        qpos_output = np.concatenate(
+            [qpos_output, np.repeat(qpos_output[-1:], hold_frames, axis=0)], axis=0
+        )
+        object_positions_output = np.concatenate(
+            [
+                object_positions_output,
+                np.repeat(object_positions_output[-1:], hold_frames, axis=0),
+            ],
+            axis=0,
+        )
+        object_quaternions_output = np.concatenate(
+            [
+                object_quaternions_output,
+                np.repeat(object_quaternions_output[-1:], hold_frames, axis=0),
+            ],
+            axis=0,
+        )
+        source_frame_indices = np.concatenate(
+            [
+                source_frame_indices,
+                np.full(hold_frames, len(qpos) - 1, dtype=np.int64),
+            ]
+        )
+
+    metadata = {
+        "enabled": True,
+        "release_frame": release_frame,
+        "source_recovery_frames": source_duration,
+        "output_recovery_frames": recovery_frames,
+        "time_scale": time_scale,
+        "hold_frames": hold_frames,
+        "output_frames": len(qpos_output),
+    }
+    return (
+        qpos_output,
+        object_positions_output,
+        object_quaternions_output,
+        source_frame_indices,
+        metadata,
+    )
+
+
+def infer_feet_contact(
+    body_pos: np.ndarray,
+    body_lin_vel: np.ndarray,
+    body_names: list[str],
+    feet_body_names: tuple[str, str],
+    enter_height_margin: float,
+    exit_height_margin: float,
+    enter_velocity: float,
+    exit_velocity: float,
+    max_double_air_frames: int,
+) -> tuple[np.ndarray, dict]:
+    """Infer foot contact from height/vertical velocity with hysteresis.
+
+    Height margins are measured above each foot's robust low-height estimate. A
+    final pass prevents short unsupported double-air intervals in walking data.
+    """
+    if exit_height_margin <= enter_height_margin:
+        raise ValueError("exit height margin must be greater than enter height margin")
+    if exit_velocity < enter_velocity:
+        raise ValueError("exit velocity must be at least the enter velocity")
+    feet_indices = [body_names.index(name) for name in feet_body_names]
+    foot_z = np.asarray(body_pos[:, feet_indices, 2], dtype=np.float64)
+    foot_vz = np.abs(np.asarray(body_lin_vel[:, feet_indices, 2], dtype=np.float64))
+    ground_heights = np.percentile(foot_z, 10.0, axis=0)
+    enter_heights = ground_heights + enter_height_margin
+    exit_heights = ground_heights + exit_height_margin
+
+    contact = np.zeros_like(foot_z, dtype=bool)
+    for frame in range(len(foot_z)):
+        for foot in range(len(feet_indices)):
+            if frame == 0 or not contact[frame - 1, foot]:
+                contact[frame, foot] = (
+                    foot_z[frame, foot] <= enter_heights[foot]
+                    and foot_vz[frame, foot] <= enter_velocity
+                )
+            else:
+                contact[frame, foot] = not (
+                    foot_z[frame, foot] >= exit_heights[foot]
+                    or foot_vz[frame, foot] >= exit_velocity
+                )
+
+    # Walking while carrying the object should retain at least one support foot.
+    # Fill short double-air gaps with the lower foot; with the default zero this
+    # also removes isolated annotation glitches without changing normal gait.
+    double_air = ~contact.any(axis=1)
+    frame = 0
+    repaired_double_air = 0
+    while frame < len(contact):
+        if not double_air[frame]:
+            frame += 1
+            continue
+        start = frame
+        while frame + 1 < len(contact) and double_air[frame + 1]:
+            frame += 1
+        end = frame
+        if end - start + 1 > max_double_air_frames:
+            contact[start : end + 1, np.argmin(foot_z[start : end + 1], axis=1)] = True
+            repaired_double_air += end - start + 1
+        frame += 1
+
+    metadata = {
+        "feet_body_names": list(feet_body_names),
+        "ground_height_estimate": ground_heights.tolist(),
+        "enter_height": enter_heights.tolist(),
+        "exit_height": exit_heights.tolist(),
+        "enter_velocity": enter_velocity,
+        "exit_velocity": exit_velocity,
+        "max_double_air_frames": max_double_air_frames,
+        "repaired_double_air_frames": repaired_double_air,
+        "double_air_frames_after_repair": int((~contact.any(axis=1)).sum()),
+        "contact_frame_count": contact.sum(axis=0).astype(int).tolist(),
+    }
+    return contact.astype(np.float32), metadata
+
+
+def project_to_object_surface(point: np.ndarray, lower: np.ndarray, upper: np.ndarray):
+    projected = np.clip(point, lower, upper)
+    face_distances = np.concatenate([np.abs(point - lower), np.abs(upper - point)])
+    face_index = int(np.argmin(face_distances))
+    axis = face_index % 3
+    is_upper = face_index >= 3
+    projected[axis] = upper[axis] if is_upper else lower[axis]
+    normal = np.zeros(3, dtype=np.float64)
+    normal[axis] = 1.0 if is_upper else -1.0
+    return projected, normal
+
+
+def infer_hand_contact_anchors(
+    source: dict,
+    source_body_index: dict[str, int],
+    object_positions: np.ndarray,
+    object_quaternions: np.ndarray,
+    contact_mask: np.ndarray,
+    hand_contact_clearance: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    points = np.asarray(source["object_points"], dtype=np.float64)
+    if points.ndim == 3:
+        points = points[0]
+    points = points.reshape(-1, 3)
+    lower = points.min(axis=0)
+    upper = points.max(axis=0)
+    contact_frames = np.flatnonzero(contact_mask)
+    if not len(contact_frames):
+        raise ValueError("Cannot infer object contact anchors: object_contact has no active frames")
+
+    surface_anchors = []
+    hand_center_anchors = []
+    for hand_name in SOURCE_HAND_BODY_NAMES:
+        hand_index = source_body_index[hand_name]
+        hand_positions = source["body_pos_w"][contact_frames, hand_index].astype(np.float64)
+        hand_quaternions = normalize_quaternions(
+            source["body_quat_w"][contact_frames, hand_index]
+        )
+        source_contact_points = hand_positions + quaternion_apply(
+            hand_quaternions, np.broadcast_to(SOURCE_EEF_OFFSET, hand_positions.shape)
+        )
+        local_contact_points = quaternion_apply_inverse(
+            object_quaternions[contact_frames],
+            source_contact_points - object_positions[contact_frames],
+        )
+        representative_point = np.median(local_contact_points, axis=0)
+        surface_anchor, outward_normal = project_to_object_surface(
+            representative_point, lower, upper
+        )
+        surface_anchors.append(surface_anchor)
+        hand_center_anchors.append(
+            surface_anchor + hand_contact_clearance * outward_normal
+        )
+
+    return np.asarray(surface_anchors), np.asarray(hand_center_anchors)
+
+
+def infer_target_eef_offsets(
+    body_positions: np.ndarray,
+    body_quaternions: np.ndarray,
+    object_positions: np.ndarray,
+    object_quaternions: np.ndarray,
+    surface_anchors: np.ndarray,
+    contact_mask: np.ndarray,
+    hand_contact_clearance: float,
+) -> np.ndarray:
+    contact_frames = np.flatnonzero(contact_mask)
+    offsets = []
+    for hand_name, surface_anchor in zip(
+        ("left_hand", "right_hand"), surface_anchors
+    ):
+        hand_index = TIENKUNG_BODY_NAMES.index(hand_name)
+        surface_positions = object_positions[contact_frames] + quaternion_apply(
+            object_quaternions[contact_frames],
+            np.broadcast_to(surface_anchor, (len(contact_frames), 3)),
+        )
+        local_offsets = quaternion_apply_inverse(
+            body_quaternions[contact_frames, hand_index],
+            surface_positions - body_positions[contact_frames, hand_index],
+        )
+        offset = np.median(local_offsets, axis=0)
+        norm = np.linalg.norm(offset)
+        if norm > 1e-8:
+            offset *= hand_contact_clearance / norm
+        offsets.append(offset)
+    return np.asarray(offsets)
+
 
 def finite_difference(values: np.ndarray, fps: float) -> np.ndarray:
     edge_order = 2 if len(values) > 2 else 1
@@ -166,7 +560,135 @@ def main():
     )
     parser.add_argument("--max-frames", type=int, default=None)
     parser.add_argument("--max-nfev", type=int, default=30)
+    parser.add_argument(
+        "--hand-collider-radius",
+        type=float,
+        default=0.05,
+        help="Physical radius of the spherical TienKung hand collider",
+    )
+    parser.add_argument(
+        "--hand-contact-clearance",
+        type=float,
+        default=0.03,
+        help=(
+            "Reference distance from each hand center to the object surface; "
+            "values below the collider radius intentionally allow penetration"
+        ),
+    )
+    parser.add_argument(
+        "--object-smoothing-window",
+        type=int,
+        default=11,
+        help="Odd Savitzky-Golay window for the object pose during contact (<=2 disables)",
+    )
+    parser.add_argument(
+        "--contact-blend-frames",
+        type=int,
+        default=10,
+        help="Frames used to blend object-aware hand targets at contact transitions",
+    )
+    parser.add_argument(
+        "--motion-smoothing-window",
+        type=int,
+        default=21,
+        help="Odd Savitzky-Golay window for root/joint/foot reference trajectories (<=2 disables)",
+    )
+    parser.add_argument(
+        "--joint-limit-factor",
+        type=float,
+        default=0.9,
+        help=(
+            "Fraction of each MuJoCo joint range available to IK, centered on the "
+            "hard limits (default: 0.9, matching the Isaac articulation soft limits)"
+        ),
+    )
+    parser.add_argument(
+        "--joint-limit-margin",
+        type=float,
+        default=0.05,
+        help="Additional reference margin inside the scaled joint limits in radians",
+    )
+    parser.add_argument(
+        "--post-release-time-scale",
+        type=float,
+        default=2.0,
+        help=(
+            "Duration multiplier for the robot recovery after releasing the object "
+            "(range: [1, 2])"
+        ),
+    )
+    parser.add_argument(
+        "--post-release-hold-frames",
+        type=int,
+        default=50,
+        help="Static standing frames appended after the post-release recovery",
+    )
+    parser.add_argument(
+        "--feet-contact-enter-height-margin",
+        type=float,
+        default=0.025,
+        help="Foot height margin above the low-height baseline to enter contact (m)",
+    )
+    parser.add_argument(
+        "--feet-contact-exit-height-margin",
+        type=float,
+        default=0.05,
+        help="Foot height margin above the low-height baseline to leave contact (m)",
+    )
+    parser.add_argument(
+        "--feet-contact-enter-velocity",
+        type=float,
+        default=0.35,
+        help="Maximum absolute vertical foot velocity to enter contact (m/s)",
+    )
+    parser.add_argument(
+        "--feet-contact-exit-velocity",
+        type=float,
+        default=0.75,
+        help="Vertical foot velocity that forces contact release (m/s)",
+    )
+    parser.add_argument(
+        "--max-double-air-frames",
+        type=int,
+        default=0,
+        help="Maximum consecutive frames with neither foot inferred in contact",
+    )
+    parser.add_argument(
+        "--copy-object-motion",
+        action="store_true",
+        help="Compatibility mode: copy the source object pose and use source wrist targets",
+    )
     args = parser.parse_args()
+
+    if args.hand_collider_radius < 0.0:
+        parser.error("--hand-collider-radius must be non-negative")
+    if not 0.0 <= args.hand_contact_clearance <= args.hand_collider_radius:
+        parser.error(
+            "--hand-contact-clearance must be between zero and "
+            "--hand-collider-radius"
+        )
+    if args.contact_blend_frames < 0:
+        parser.error("--contact-blend-frames must be non-negative")
+    if args.motion_smoothing_window < 0:
+        parser.error("--motion-smoothing-window must be non-negative")
+    if not 0.0 < args.joint_limit_factor <= 1.0:
+        parser.error("--joint-limit-factor must be in (0, 1]")
+    if args.joint_limit_margin < 0.0:
+        parser.error("--joint-limit-margin must be non-negative")
+    if not 1.0 <= args.post_release_time_scale <= 2.0:
+        parser.error("--post-release-time-scale must be in [1, 2]")
+    if args.post_release_hold_frames < 0:
+        parser.error("--post-release-hold-frames must be non-negative")
+    if args.feet_contact_enter_height_margin < 0.0:
+        parser.error("--feet-contact-enter-height-margin must be non-negative")
+    if args.feet_contact_exit_height_margin <= args.feet_contact_enter_height_margin:
+        parser.error("feet contact exit height margin must exceed enter height margin")
+    if args.feet_contact_enter_velocity < 0.0:
+        parser.error("--feet-contact-enter-velocity must be non-negative")
+    if args.feet_contact_exit_velocity < args.feet_contact_enter_velocity:
+        parser.error("feet contact exit velocity must be at least enter velocity")
+    if args.max_double_air_frames < 0:
+        parser.error("--max-double-air-frames must be non-negative")
 
     source_npz = args.source / "motion.npz"
     source_meta_path = args.source / "meta.json"
@@ -197,6 +719,57 @@ def main():
             f"Object {args.object_name!r} is absent from source body_names. "
             "Pass --object-name with the object body recorded in meta.json."
         )
+    missing_hands = [name for name in SOURCE_HAND_BODY_NAMES if name not in source_body_index]
+    if missing_hands and not args.copy_object_motion:
+        raise ValueError(f"Source motion does not contain required hand bodies: {missing_hands}")
+
+    object_source_index = source_body_index[args.object_name]
+    source_object_positions = source["body_pos_w"][
+        :frame_count, object_source_index
+    ].astype(np.float64)
+    source_object_quaternions = normalize_quaternions(
+        source["body_quat_w"][:frame_count, object_source_index]
+    )
+    object_contact_mask = source["object_contact"][:frame_count, 0].astype(bool)
+    object_contact_weights = contact_blend_weights(
+        object_contact_mask, args.contact_blend_frames
+    )
+    if args.copy_object_motion:
+        object_positions = source_object_positions
+        object_quaternions = source_object_quaternions
+        surface_anchors = None
+        hand_center_anchors = None
+    else:
+        object_positions, object_quaternions = smooth_object_pose(
+            source_object_positions,
+            source_object_quaternions,
+            object_contact_weights,
+            args.object_smoothing_window,
+        )
+        if object_contact_mask.any():
+            surface_anchors, hand_center_anchors = infer_hand_contact_anchors(
+                source,
+                source_body_index,
+                object_positions,
+                object_quaternions,
+                object_contact_mask,
+                args.hand_contact_clearance,
+            )
+            print("Object-aware contact anchors (object-local xyz):")
+            for side, surface, center in zip(
+                ("left", "right"), surface_anchors, hand_center_anchors
+            ):
+                print(
+                    f"  {side}: surface={np.round(surface, 5).tolist()} "
+                    f"hand_center={np.round(center, 5).tolist()}"
+                )
+        else:
+            surface_anchors = None
+            hand_center_anchors = None
+            print(
+                "No object-contact frames in the selected range; "
+                "skipping contact-aware hand targets"
+            )
     target_body_id = {
         name: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
         for name in TIENKUNG_BODY_NAMES
@@ -220,11 +793,21 @@ def main():
     )
     joint_lower = model.jnt_range[joint_ids, 0]
     joint_upper = model.jnt_range[joint_ids, 1]
-    source_target_indices = np.array([source_body_index[source_name] for source_name, _, _ in BODY_TARGETS])
+    joint_center = 0.5 * (joint_lower + joint_upper)
+    joint_half_range = 0.5 * (joint_upper - joint_lower) * args.joint_limit_factor
+    if np.any(joint_half_range <= args.joint_limit_margin):
+        raise ValueError("joint-limit-margin leaves an empty IK range")
+    ik_joint_lower = joint_center - joint_half_range + args.joint_limit_margin
+    ik_joint_upper = joint_center + joint_half_range - args.joint_limit_margin
+    source_target_indices = np.array(
+        [source_body_index[source_name] for source_name, _, _ in BODY_TARGETS]
+    )
     target_ids = np.array([target_body_id[target_name] for _, target_name, _ in BODY_TARGETS])
     base_weights = np.array([weight for _, _, weight in BODY_TARGETS], dtype=np.float64)
 
-    previous_joints = np.clip(qpos[0, joint_qpos_indices], joint_lower, joint_upper)
+    previous_joints = np.clip(
+        qpos[0, joint_qpos_indices], ik_joint_lower, ik_joint_upper
+    )
     pelvis_source_index = source_body_index["pelvis"]
     for frame in range(frame_count):
         root_target = source["body_pos_w"][frame, pelvis_source_index].astype(np.float64)
@@ -232,13 +815,23 @@ def main():
         weights = base_weights.copy()
         if "object_contact" in source and bool(source["object_contact"][frame, 0]):
             weights[-2:] = 8.0
+        if hand_center_anchors is not None and object_contact_weights[frame] > 0.0:
+            object_aware_hand_targets = object_positions[frame] + quaternion_apply(
+                np.broadcast_to(object_quaternions[frame], (2, 4)), hand_center_anchors
+            )
+            blend = object_contact_weights[frame]
+            position_targets[-2:] += blend * (
+                object_aware_hand_targets - position_targets[-2:]
+            )
 
-        initial_joints = np.clip(qpos[frame, joint_qpos_indices], joint_lower, joint_upper)
+        initial_joints = np.clip(
+            qpos[frame, joint_qpos_indices], ik_joint_lower, ik_joint_upper
+        )
         if frame > 0:
             initial_joints = 0.8 * previous_joints + 0.2 * initial_joints
         initial = np.concatenate([qpos[frame, :3], initial_joints])
-        lower = np.concatenate([root_target - 0.5, joint_lower])
-        upper = np.concatenate([root_target + 0.5, joint_upper])
+        lower = np.concatenate([root_target - 0.5, ik_joint_lower])
+        upper = np.concatenate([root_target + 0.5, ik_joint_upper])
 
         def residual(parameters):
             data.qpos[:] = qpos[frame]
@@ -274,6 +867,35 @@ def main():
             rms = float(np.sqrt(np.mean(residual(result.x)[: len(BODY_TARGETS) * 3] ** 2)))
             print(f"frame={frame:04d}/{frame_count} target_rms={rms:.4f} nfev={result.nfev}")
 
+    qpos = smooth_tienkung_qpos(qpos, joint_qpos_indices, args.motion_smoothing_window)
+    qpos[:, joint_qpos_indices] = np.clip(
+        qpos[:, joint_qpos_indices], ik_joint_lower, ik_joint_upper
+    )
+    print(
+        "Applied TienKung reference smoothing: "
+        f"window={args.motion_smoothing_window}"
+    )
+
+    (
+        qpos,
+        object_positions,
+        object_quaternions,
+        source_frame_indices,
+        post_release_metadata,
+    ) = stabilize_post_release_motion(
+        qpos,
+        object_positions,
+        object_quaternions,
+        source["object_contact"][:frame_count],
+        args.post_release_time_scale,
+        args.post_release_hold_frames,
+    )
+    frame_count = len(qpos)
+    object_contact_mask = source["object_contact"][
+        source_frame_indices, 0
+    ].astype(bool)
+    print(f"Post-release stabilization: {post_release_metadata}")
+
     body_pos = np.empty((frame_count, len(TIENKUNG_BODY_NAMES), 3), dtype=np.float32)
     body_quat = np.empty((frame_count, len(TIENKUNG_BODY_NAMES), 4), dtype=np.float32)
     for frame in range(frame_count):
@@ -284,14 +906,51 @@ def main():
             body_pos[frame, body_index] = data.xpos[body_id]
             body_quat[frame, body_index] = data.xquat[body_id]
 
+    body_lin_vel = finite_difference(body_pos, fps=float(source_meta["fps"]))
+    feet_contact, feet_contact_metadata = infer_feet_contact(
+        body_pos,
+        body_lin_vel,
+        TIENKUNG_BODY_NAMES,
+        ("ankle_roll_l_link", "ankle_roll_r_link"),
+        args.feet_contact_enter_height_margin,
+        args.feet_contact_exit_height_margin,
+        args.feet_contact_enter_velocity,
+        args.feet_contact_exit_velocity,
+        args.max_double_air_frames,
+    )
+    print(
+        "Inferred TienKung feet contact: "
+        f"left={int(feet_contact[:, 0].sum())} frames, "
+        f"right={int(feet_contact[:, 1].sum())} frames, "
+        f"double_air_after_repair={feet_contact_metadata['double_air_frames_after_repair']}"
+    )
+
+    if surface_anchors is not None:
+        target_eef_offsets = infer_target_eef_offsets(
+            body_pos,
+            body_quat,
+            object_positions,
+            object_quaternions,
+            surface_anchors,
+            object_contact_mask,
+            args.hand_contact_clearance,
+        )
+        print("TienKung contact offsets (hand-local xyz):")
+        for side, offset in zip(("left", "right"), target_eef_offsets):
+            print(f"  {side}: {np.round(offset, 5).tolist()}")
+    else:
+        target_eef_offsets = None
+
     object_name = args.object_name
-    object_source_index = source_body_index[object_name]
-    body_pos = np.concatenate(
-        [body_pos, source["body_pos_w"][:frame_count, object_source_index : object_source_index + 1]], axis=1
+    body_lin_vel = np.concatenate(
+        [
+            body_lin_vel,
+            finite_difference(object_positions, float(source_meta["fps"]))[:, None, :],
+        ],
+        axis=1,
     )
-    body_quat = np.concatenate(
-        [body_quat, source["body_quat_w"][:frame_count, object_source_index : object_source_index + 1]], axis=1
-    )
+    body_pos = np.concatenate([body_pos, object_positions[:, None, :]], axis=1)
+    body_quat = np.concatenate([body_quat, object_quaternions[:, None, :]], axis=1)
 
     fps = float(source_meta["fps"])
     source_contact_body_names = source_meta.get(
@@ -314,18 +973,21 @@ def main():
         source_contact_body_names.index(name) for name in SOURCE_CONTACT_BODY_NAMES
     ]
     body_contact = source["body_contact"][
-        :frame_count, source_contact_indices
+        source_frame_indices, :
+    ][
+        :, source_contact_indices
     ].astype(np.float32)
+    body_contact[:, :2] = feet_contact
     output = {
         "body_pos_w": body_pos.astype(np.float32),
-        "body_lin_vel_w": finite_difference(body_pos, fps),
+        "body_lin_vel_w": body_lin_vel,
         "body_quat_w": body_quat.astype(np.float32),
         "body_ang_vel_w": quaternion_angular_velocity(body_quat, fps),
         "joint_pos": qpos[:, joint_qpos_indices].astype(np.float32),
         "joint_vel": finite_difference(qpos[:, joint_qpos_indices], fps),
-        "object_contact": source["object_contact"][:frame_count].astype(np.float32),
+        "object_contact": source["object_contact"][source_frame_indices].astype(np.float32),
         "body_contact": body_contact,
-        "feet_contact": source["feet_contact"][:frame_count].astype(np.float32),
+        "feet_contact": feet_contact,
         "object_points": source["object_points"].astype(np.float32),
     }
     meta = {
@@ -339,6 +1001,30 @@ def main():
         ],
         "fps": fps,
         "retarget_source": str(args.source),
+        "object_retarget": {
+            "mode": "copy" if args.copy_object_motion else "hand_contact",
+            "smoothing_window": 0 if args.copy_object_motion else args.object_smoothing_window,
+            "contact_blend_frames": 0 if args.copy_object_motion else args.contact_blend_frames,
+            "motion_smoothing_window": args.motion_smoothing_window,
+            "joint_limit_factor": args.joint_limit_factor,
+            "joint_limit_margin": args.joint_limit_margin,
+            "post_release_stabilization": post_release_metadata,
+            "feet_contact_inference": feet_contact_metadata,
+            "hand_collider_radius": args.hand_collider_radius,
+            "hand_contact_clearance": args.hand_contact_clearance,
+            "hand_collider_penetration": (
+                args.hand_collider_radius - args.hand_contact_clearance
+            ),
+            "surface_contact_anchors": (
+                None if surface_anchors is None else surface_anchors.tolist()
+            ),
+            "hand_center_contact_anchors": (
+                None if hand_center_anchors is None else hand_center_anchors.tolist()
+            ),
+            "contact_eef_offsets": (
+                None if target_eef_offsets is None else target_eef_offsets.tolist()
+            ),
+        },
     }
     args.output.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(args.output / "motion.npz", **output)

@@ -24,12 +24,26 @@ action:
     hip_roll_.*_joint: 0.35
     hip_pitch_.*_joint: 0.55
     knee_pitch_.*_joint: 0.35
-    ankle_pitch_.*_joint: 0.44
-    ankle_roll_.*_joint: 0.44
+    ankle_pitch_.*_joint: 0.25
+    ankle_roll_.*_joint: 0.20
     shoulder_pitch_.*_joint: 0.44
     shoulder_roll_.*_joint: 0.44
     shoulder_yaw_.*_joint: 0.44
     elbow_pitch_.*_joint: 0.44
+  # Keep residual targets inside the TienKung workspace and suppress reset/ankle spikes.
+  joint_target_clamp: true
+  joint_target_rate_limit:
+    hip_yaw_.*_joint: 10.0
+    hip_roll_.*_joint: 10.0
+    hip_pitch_.*_joint: 10.0
+    knee_pitch_.*_joint: 10.0
+    ankle_pitch_.*_joint: 8.0
+    ankle_roll_.*_joint: 5.0
+    shoulder_pitch_.*_joint: 8.0
+    shoulder_roll_.*_joint: 6.0
+    shoulder_yaw_.*_joint: 8.0
+    elbow_pitch_.*_joint: 8.0
+  reset_residual_blend_steps: 25
 
 command:
   tracking_keypoint_names:

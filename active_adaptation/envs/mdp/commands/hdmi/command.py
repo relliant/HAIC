@@ -121,6 +121,16 @@ class RobotTracking(Command):
             self.update()
             if self.record_motion:
                 self.motion_frames = []
+
+    def reset(self, env_ids: torch.Tensor):
+        """Refresh reference tensors at the sampled reset frame without advancing motion time.
+
+        The environment samples and writes the reset state before reset callbacks run.  Keeping
+        the reference tensors synchronized here lets the first policy observation describe the
+        same frame that was written to the simulator.
+        """
+        if hasattr(self, "_motion_reset"):
+            self.update(increment=False)
         
     def _sample_motions(self, env_ids: torch.Tensor) -> None:
         if self.sample_motion or self.first_sample_motion:
@@ -236,8 +246,8 @@ class RobotTracking(Command):
             return torch.ones(self.num_envs, 1, dtype=bool, device=self.device)
         return (self.t >= self.motion_len).unsqueeze(1)
 
-    def update(self):
-        if hasattr(self, "motion_frames"):
+    def update(self, increment: bool = True):
+        if increment and hasattr(self, "motion_frames"):
             motion_frame = {}
             motion_frame["body_pos_w"] = self.asset.data.body_link_pos_w.cpu()
             motion_frame["body_quat_w"] = self.asset.data.body_link_quat_w.cpu()
@@ -291,7 +301,8 @@ class RobotTracking(Command):
             # self.all_marker_pos_w[0] = self.ref_body_pos_future_w[:, 0]
             # self.all_marker_pos_w[1] = self.ref_body_pos_future_w[:, -1]
 
-        self.t += 1
+        if increment:
+            self.t += 1
     
     def _init_debug_draw(self):
         if self.env.backend != "isaac":
@@ -325,9 +336,6 @@ class RobotTracking(Command):
         if self.env.backend != "isaac":
             return
 
-        if self.replay_motion:
-            self.all_marker_pos_w.fill_(-1000)
-        
         # shape: [2, num_envs, num_tracking_bodies, 3]
         self.vis_markers.visualize(
             translations=self.all_marker_pos_w.reshape(-1, 3),
@@ -769,9 +777,9 @@ class RobotObjectTracking(RobotTracking):
         print(f"Saved recorded motion to {motion_data_path} and {motion_meta_path}")
         breakpoint()
 
-    def update(self):
-        super().update()
-        if hasattr(self, "motion_frames"):
+    def update(self, increment: bool = True):
+        super().update(increment=increment)
+        if increment and hasattr(self, "motion_frames"):
             motion_frame = self.motion_frames[-1]
             # add object data to the motion frame
             object_pos_w = self.object.data.body_link_pos_w[:, self.object_body_id_asset].cpu()

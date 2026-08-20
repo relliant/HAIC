@@ -94,10 +94,15 @@ retarget 脚本默认使用同一资产目录中的 MuJoCo 模型：
 - 为不同机器人配置 contact sensor、camera mount 和 camera mesh；
 - 复制机器人配置后再修改，避免多环境或多任务之间污染全局资产配置。
 
-`active_adaptation/envs/mdp/action.py` 增加了两个配置项：
+`active_adaptation/envs/mdp/action.py` 为多机器人动作空间增加了以下配置项：
 
 - `strict: false`：允许继承的 G1 action regex 在 TienKung 上没有匹配项；
 - `require_all_joints: true`：如果任一 TienKung 关节未进入动作空间，初始化时直接报错。
+- `joint_target_clamp: true`：最终 PD target 裁剪到资产 soft joint limits；
+- `joint_target_rate_limit`：按关节限制 PD target 的变化速度，单位为 `rad/s`；
+- `reset_residual_blend_steps`：reset 后从 reference action 渐变到 teacher residual，避免首帧跳变。
+
+TienKung 还将 ankle pitch/roll action scale 从原来的 `0.44` 分别降低到 `0.25/0.20`。target rate limit 为 hips/knees `10 rad/s`、ankle pitch `8 rad/s`、ankle roll `5 rad/s`、shoulder/elbow `6-8 rad/s`，reset residual 使用 25 policy steps（`0.5 s`）渐入。这些覆盖只位于 `hdmi-tienkung-base.yaml`，不改变 G1 行为。
 
 ### 外力接口
 
@@ -149,15 +154,25 @@ data/motion/tienkung/mirobotA/box_1/
 
 当前数据包含：
 
-- 410 frames；
+- 548 frames（其中放箱后的恢复动作放慢为原时长的 2 倍，末尾包含 50 frames 静态站立）；
 - 20 个 TienKung joints；
 - 24 个机器人 bodies 和 1 个 `mybox` body；
 - 双足、双手 4 列 body contact；
-- 原始 object trajectory、`object_contact`、`feet_contact` 和 `object_points`。
+- 针对 TienKung 手部 collider 处理后的 object trajectory、`object_contact`、`feet_contact` 和 `object_points`。
 
 ## 从 G1 转换 object motion
 
-转换脚本使用 TienKung MuJoCo FK 和逐帧 least-squares IK。它跟踪 pelvis、膝、足、肩、肘和双手位置，并在 object contact 阶段提高双手目标权重。
+转换脚本使用 TienKung MuJoCo FK 和逐帧 least-squares IK。它跟踪 pelvis、膝、足、肩、肘和双手位置，并对 object 做以下专门处理：
+
+- 从 `object_points` 的局部包围盒和 G1 有效接触点自动推断左右接触面；
+- 把 TienKung 球形手端的中心目标放到箱体表面之外一段可配置的接触间距；该间距可以小于 collider 半径，以允许可控穿透；
+- 根据最终手端姿态反算箱体表面接触点的 `contact_eef_pos_offset`，使箱体尺寸随机化只缩放箱体表面 anchor，不缩放手部接触间距；
+- 在 object contact 区间平滑箱体位置和姿态，并在接触开始、结束附近渐变；
+- 对 TienKung root、joint 和足部轨迹进行 21-frame Savitzky-Golay 平滑，再重新计算 body/joint linear/angular velocity；
+- IK 只使用 TienKung hard range 中间的 90%，并额外保留 `0.05 rad` reference 余量，防止肩、膝 reference 长期贴住 Isaac soft limit；
+- 根据每只脚的低位高度基线、竖直速度和进入/离开滞回阈值重新推断 `feet_contact`，并禁止双脚同时腾空的异常区间；
+- object contact 结束后只对机器人恢复动作做时间拉伸和末端减速，箱体仍按原始速度落地；默认将恢复段从 88 frames 扩展到 176 frames，并追加 50 frames 静态站立，避免策略学习到快速起身及带速度结束的参考动作；
+- 将最终表面 anchor 和手部中心 anchor 写入 `meta.json` 的 `object_retarget`，便于任务配置复用。
 
 完整转换命令：
 
@@ -167,6 +182,28 @@ python scripts/retarget_g1_object_to_tienkung.py \
   --output data/motion/tienkung/mirobotA/box_1 \
   --object-name mybox
 ```
+
+默认参数与当前 TienKung 资产一致：手部 collider 半径为 `0.05 m`，球心到箱体表面的参考间距为 `0.03 m`，因此动作允许约 `0.02 m` 的 collider 穿透。object 平滑窗口为 11 frames，root/joint/foot 平滑窗口为 21 frames，接触渐变为 10 frames，IK joint limit factor 为 `0.9`，reference limit margin 为 `0.05 rad`。放箱后恢复时长倍率为 `2.0`，末尾静态站立为 50 frames（1 秒）。资产参数变化时显式覆盖：
+
+```bash
+python scripts/retarget_g1_object_to_tienkung.py \
+  --source data/motion/g1/mirobotA/box_1 \
+  --output data/motion/tienkung/mirobotA/box_1 \
+  --object-name mybox \
+  --hand-collider-radius 0.05 \
+  --hand-contact-clearance 0.03 \
+  --object-smoothing-window 11 \
+  --contact-blend-frames 10 \
+  --motion-smoothing-window 21 \
+  --joint-limit-factor 0.9 \
+  --joint-limit-margin 0.05 \
+  --post-release-time-scale 2.0 \
+  --post-release-hold-frames 50
+```
+
+`--post-release-time-scale` 的有效范围为 `[1, 2]`。该处理改变了第 321 帧之后的 reference 时间轴；已有 checkpoint 可以用于回归检查，但要让策略稳定学习放箱后的减速起身和站立段，需要重新训练 teacher，之后再按需 finetune student。
+
+转换完成后，将 `meta.json` 中的 `surface_contact_anchors` 同步到任务 YAML 的 `contact_target_pos_offset`，并将 `contact_eef_offsets` 同步到 `contact_eef_pos_offset`。当前 `move_mybox` 已同步。`hand_center_contact_anchors` 是 IK 使用的球心目标，只用于诊断，不应直接写入任务 contact target。`hand_collider_radius`、`hand_contact_clearance` 和 `hand_collider_penetration` 分别记录物理半径、参考间距和预期穿透量；`feet_contact_inference` 记录足端高度/速度滞回阈值以及双脚腾空修正统计。若需要复现旧行为，可增加 `--copy-object-motion`，此时 object pose 和 wrist target 都直接沿用 G1 数据。
 
 指定其他 MuJoCo 模型：
 
@@ -189,7 +226,7 @@ python scripts/retarget_g1_object_to_tienkung.py \
   --max-nfev 2
 ```
 
-当前 retarget 以 body position IK 为主，body orientation 由 TienKung FK 计算。它足以用于训练流程验证，但高质量 imitation 训练还可以继续增加 orientation residual、轨迹平滑和关节速度约束。
+当前 retarget 以 body position IK 为主，body orientation 由 TienKung FK 计算。后续若需要进一步提高 imitation 质量，可以增加 orientation residual 和 IK 内部的显式关节角速度约束。
 
 ## 使用方式
 
@@ -214,7 +251,7 @@ python scripts/play.py \
   algo=ppo_haic_train \
   task=TienKung/haic/move_mybox \
   task.num_envs=1 \
-  +task.command.replay_motion=true
+  task.command.replay_motion=true
 ```
 
 无窗口回放：
@@ -248,7 +285,9 @@ python scripts/train.py \
 
 这里 `64 envs × 32 train_every = 2048 frames`，因此会执行一轮训练更新。训练结束后脚本还会执行完整 evaluation episode，耗时会明显长于 PPO 更新本身。
 
-### 4. 正式训练
+### 4. Teacher policy 正式训练
+
+`ppo_haic_train` 的主 rollout policy 是使用 privileged observation 的 teacher。同时，默认配置 `enable_residual_distillation=true`，该阶段还会训练 adaptation modules，并通过 residual distillation 初步训练 student `actor_adapt`。因此 teacher checkpoint 已包含 student 相关权重，但此阶段的回放和评估仍然使用 teacher。
 
 离线调试：
 
@@ -270,15 +309,97 @@ python scripts/train.py \
   wandb.mode=online
 ```
 
+通过 `exp_name` 设置 W&B run name 中的实验名称：
+
+```bash
+python scripts/train.py \
+  algo=ppo_haic_train \
+  task=TienKung/haic/move_mybox \
+  exp_name=tienkung-box-v1 \
+  wandb.mode=online
+```
+
+当前训练脚本会在 `exp_name` 前后附加 W&B run ID 和启动时间，因此最终名称类似 `aayrxpvr-tienkung-box-v1-2026-08-13-10-30`。
+
 根据显存逐步增加 `task.num_envs`，不要直接沿用基础配置中的 4096 environments。
 
-### 5. 评估 checkpoint
+动作保护与旧 teacher checkpoint 兼容，可以直接 play 检查启动跳变是否消失。但 action scale、reference motion 和实际下发 target 都已改变，正式结果应重新训练 teacher，再基于新 teacher 训练 student，不应把旧 checkpoint 作为最终模型。
+
+### 5. Student policy 微调
+
+如果目标是获得不依赖 privileged state 的最终部署策略，还需要从 teacher checkpoint 启动 `ppo_haic_finetune`。首次 finetune 的 `checkpoint_path` 必须指向 teacher，而不是尚未生成的 student run。
+
+从在线 W&B teacher run 启动：
+
+```bash
+python scripts/train.py \
+  algo=ppo_haic_finetune \
+  task=TienKung/haic/move_mybox \
+  task.num_envs=256 \
+  checkpoint_path=run:<teacher-wandb-run-path> \
+  exp_name=tienkung-box-student-v1 \
+  wandb.mode=online
+```
+
+如果 teacher 使用 `wandb.mode=disabled`，传入本地 checkpoint 的绝对路径：
+
+```bash
+python scripts/train.py \
+  algo=ppo_haic_finetune \
+  task=TienKung/haic/move_mybox \
+  task.num_envs=256 \
+  checkpoint_path=/absolute/path/to/checkpoint_final.pt \
+  exp_name=tienkung-box-student-v1 \
+  wandb.mode=disabled
+```
+
+完整训练关系为：
+
+```text
+ppo_haic_train
+  teacher PPO + student 初步蒸馏
+          |
+          v
+ppo_haic_finetune
+  student 独立 rollout + PPO 微调
+          |
+          v
+使用 ppo_haic_finetune 回放、评估和导出
+```
+
+### 6. 评估 checkpoint
+
+评估 teacher：
 
 ```bash
 python scripts/play.py \
   algo=ppo_haic_train \
   task=TienKung/haic/move_mybox \
-  checkpoint_path=run:<wandb-run-path>
+  checkpoint_path=run:<teacher-wandb-run-path>
+```
+
+需要逐关节检查网络 raw residual、实际下发 residual、target/actual speed 和限位状态时使用：
+
+```bash
+python scripts/inspect_policy_actions.py \
+  algo=ppo_haic_train \
+  task=TienKung/haic/move_mybox \
+  task.num_envs=1 \
+  checkpoint_path=/absolute/path/to/checkpoint_final.pt \
+  headless=true \
+  +diagnostic_steps=548 \
+  +diagnostic_output=/tmp/tienkung_policy_actions.npz
+```
+
+诊断统计会排除 episode reset 边界，避免把 simulator 状态重置误判成关节速度尖峰；同时记录 motion frame、object contact、实际/参考 root quaternion 和 root linear velocity，并单独汇总末尾静态站立段的 pitch 跟踪误差与速度。
+
+评估最终 student：
+
+```bash
+python scripts/play.py \
+  algo=ppo_haic_finetune \
+  task=TienKung/haic/move_mybox \
+  checkpoint_path=run:<student-wandb-run-path>
 ```
 
 导出策略时增加：
@@ -334,6 +455,25 @@ export TIENKUNG_URDF=/absolute/path/to/tienkung2_lite.urdf
 
 当前 TienKung URDF 中 `head`、`left_hand` 和 `right_hand` 主要作为固定 tracking frame。HAIC 会为双手补充 contact collider；这些 warning 本身不阻止已验证的 headless replay 和训练。若需要可靠的相机自遮挡或精确手部动力学，应在源 URDF 中补全 mesh、collision、mass 和 inertia。
 
+### 单环境 play 创建 PhysicsScene 时显存不足
+
+如果日志先出现 `PxgCudaDeviceMemoryAllocator failed to allocate memory`，随后才出现 `create_articulation_view` 的空指针，根因是 PhysX GPU pair buffer 分配失败，而不是机器人 articulation 或 motion 损坏。
+
+框架会根据 `task.num_envs` 缩放 pair capacities：单环境 play 使用 Isaac Lab 默认下限，4096 环境训练保留原训练容量。仍需手工控制时，可以覆盖：
+
+```bash
+python scripts/play.py \
+  algo=ppo_haic_train \
+  task=TienKung/haic/move_mybox \
+  task.num_envs=1 \
+  task.command.replay_motion=true \
+  task.sim.gpu_found_lost_pairs_capacity=2097152 \
+  task.sim.gpu_found_lost_aggregate_pairs_capacity=33554432 \
+  task.sim.gpu_total_aggregate_pairs_capacity=2097152
+```
+
+GUI renderer 本身仍需要额外显存。如果 GPU 上同时有大规模训练，容量缩放后仍然不足，应先停止训练，或者增加 `headless=true` 仅做数值回放。
+
 ## 当前验证记录
 
 TienKung `move_mybox` 已完成以下验证：
@@ -344,4 +484,3 @@ TienKung `move_mybox` 已完成以下验证：
 - 双手 filtered contact force 与非零 `eef_contact_exp`；
 - 64 environments、2048 frames 的单轮 PPO 训练；
 - 训练后的 1000-step evaluation。
-
