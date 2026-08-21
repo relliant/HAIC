@@ -80,6 +80,10 @@ class PPOConfig:
     adapt_module: str = "mlp" # "gru", "mlp"
     latent_dim: int = 256
     adapt_module_input_cmd: bool = True
+    # Keep the deployable student anchored to the current reference action.
+    # Without this, finetune actor_adapt must regress the full joint action and
+    # small privileged-state prediction errors can turn into large gait errors.
+    student_residual: bool = True
 
     max_grad_norm: float = 1.0
 
@@ -278,15 +282,18 @@ class PPOHAIC(TensorDictModuleBase):
         # build actor
         if cfg.phase == "train" and cfg.enable_residual_distillation:
             assert REF_JPOS_KEY in observation_spec, f"{REF_JPOS_KEY} should be in observation_spec"
-            class RefJointPos(nn.Module):
-                def forward(self, ref_jpos, action):
-                    return (ref_jpos + action,)
-            residual_module_cls = RefJointPos
-        else:
-            class DummyRefJointPos(nn.Module):
-                def forward(self, ref_jpos, action):
-                    return action
-            residual_module_cls = DummyRefJointPos
+
+        class RefJointPos(nn.Module):
+            def forward(self, ref_jpos, action):
+                return (ref_jpos + action,)
+
+        class DummyRefJointPos(nn.Module):
+            def forward(self, ref_jpos, action):
+                return action
+
+        residual_module_cls = RefJointPos if (
+            cfg.phase == "train" and cfg.enable_residual_distillation
+        ) else DummyRefJointPos
         in_keys = [REF_JPOS_KEY, "loc"]
         out_keys = ["loc"]
         residual_module = Mod(residual_module_cls(), in_keys, out_keys)
@@ -318,7 +325,20 @@ class PPOHAIC(TensorDictModuleBase):
             in_keys = [CMD_KEY, OBS_KEY, "priv_est"]
         else:
             in_keys = [CMD_KEY, OBS_KEY, PRIV_PRED_KEY]
-        self.actor_adapt = build_actor(in_keys, self.dist_cls, self.dist_keys)
+        student_residual_module = None
+        if self.cfg.student_residual:
+            assert REF_JPOS_KEY in observation_spec, f"{REF_JPOS_KEY} should be in observation_spec"
+            student_residual_module = Mod(
+                RefJointPos(),
+                [REF_JPOS_KEY, "loc"],
+                ["loc"],
+            )
+        self.actor_adapt = build_actor(
+            in_keys,
+            self.dist_cls,
+            self.dist_keys,
+            residual_module=student_residual_module,
+        )
 
         # build critic
         _critic = nn.Sequential(make_mlp([512, 256, 128]), nn.LazyLinear(num_reward_groups))
@@ -836,6 +856,7 @@ class PPOHAIC(TensorDictModuleBase):
         state_dict["last_phase"] = self.cfg.phase
         state_dict["last_iter"] = self.env.current_iter
         state_dict["lr_policy"] = self.lr_policy
+        state_dict["student_residual"] = self.cfg.student_residual
         return state_dict
     
     def load_state_dict(self, state_dict, strict=True):
@@ -843,6 +864,21 @@ class PPOHAIC(TensorDictModuleBase):
         failed_keys = []
         for name, module in self.named_children():
             _state_dict = state_dict.get(name, {})
+            # Older teacher checkpoints trained actor_adapt as a full-action
+            # policy.  When loading them into the residual student, initialize
+            # the student from the teacher actor instead of adding a full action
+            # on top of the reference pose.
+            if (
+                name == "actor_adapt"
+                and self.cfg.student_residual
+                and not state_dict.get("student_residual", False)
+                and "actor" in state_dict
+            ):
+                warnings.warn(
+                    "Migrating legacy full-action actor_adapt from the teacher actor "
+                    "to the reference-residual student."
+                )
+                _state_dict = state_dict["actor"]
             try:
                 module.load_state_dict(_state_dict, strict=strict)
                 succeed_keys.append(name)

@@ -289,6 +289,39 @@ python scripts/train.py \
 
 `ppo_haic_train` 的主 rollout policy 是使用 privileged observation 的 teacher。同时，默认配置 `enable_residual_distillation=true`，该阶段还会训练 adaptation modules，并通过 residual distillation 初步训练 student `actor_adapt`。因此 teacher checkpoint 已包含 student 相关权重，但此阶段的回放和评估仍然使用 teacher。
 
+TienKung 的 student policy 额外接收两类与机器人运动学匹配的输入：`joint_vel_history`（历史关节速度，时间索引与 `joint_pos_history` 相同）和 `ref_joint_vel_future`（reference motion 的未来关节速度）。这两项用于弥补 TienKung reference 中非零、较快的腿部关节速度，而 G1 的原始 `box_1` 数据中关节速度基本为零。对应配置位于 `cfg/task/base/hdmi-tienkung-base.yaml`。
+
+TienKung `move_mybox` 的足部奖励阈值也按当前 50 Hz retargeted reference 对齐：`feet_air_time.thres=0.3`，`feet_air_lift.low_thres=0.05`、`high_thres=0.10`。原来的 `0.6 s` 和 `0.2~0.4 m` 高于该 reference 的实际单脚腾空时间和 clearance，可能诱发大步幅、低抬脚的折中动作。由于新增 observation 会改变 actor 输入维度，需要从头重新训练 teacher，再进行 student finetune，不能直接复用旧 checkpoint。
+
+Teacher 和 student 都使用 `reference action + residual` 的输出形式。student 不直接回归完整关节 action，而是围绕当前 `ref_joint_pos_` 学习 residual；这对 TienKung 尤其重要，因为 ankle action scale 较小，直接回归 full action 时 privileged-state 预测误差容易放大成大步幅、低抬脚和站立不稳。`student_residual=true` 是默认值。旧的、未包含该标记的 teacher checkpoint 在启动 finetune 时会自动用 teacher actor 初始化 student actor，并按新的 reference-residual 方式继续训练。
+
+如果 teacher 正常而 student 出现“大步幅、低抬脚或站不稳”，不要直接把旧 teacher checkpoint 当作已经训练好的 student 使用。先用 teacher checkpoint 重新 finetune：
+
+```bash
+python scripts/train.py \
+  algo=ppo_haic_finetune \
+  task=TienKung/haic/move_mybox \
+  task.num_envs=256 \
+  checkpoint_path=/absolute/path/to/teacher/checkpoint_final.pt \
+  exp_name=tienkung-box-student-residual-v1 \
+  wandb.mode=disabled
+```
+
+然后使用 finetune 产生的新 checkpoint 评估 student。可以先检查动作输出，确认 residual 没有重新变成大幅 full-action 偏移：
+
+```bash
+python scripts/inspect_policy_actions.py \
+  algo=ppo_haic_finetune \
+  task=TienKung/haic/move_mybox \
+  task.num_envs=1 \
+  checkpoint_path=/absolute/path/to/student/checkpoint_final.pt \
+  headless=true \
+  wandb.mode=disabled \
+  +diagnostic_steps=548
+```
+
+重点关注 `raw_residual_rms`、`target_speed_abs_max`、`joint_speed_abs_max_rad_s` 和 `root_pitch_abs_max_deg`。如果仍使用没有 `student_residual` 字段的旧 checkpoint，启动日志会出现迁移 warning；迁移只保证网络结构兼容，不等于 student 已经训练完成。
+
 离线调试：
 
 ```bash
