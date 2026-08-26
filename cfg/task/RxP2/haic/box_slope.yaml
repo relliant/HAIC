@@ -1,0 +1,77 @@
+# @package task
+defaults:
+  - /task/base/hdmi-rx_p2-base
+  - _self_
+
+name: RxP2BoxSlope
+
+viewer:
+  env_spacing: 6.0
+  lookat: [0.5, -2.5, 0.8]
+  eye: [3.0, 2.0, 1.0]
+
+terrain: plane
+
+command:
+  # rx_p2 retargeted from G1 box_slope. Both mybox and stairslope are
+  # LEG_SCALE-scaled (~0.664) so the terrain shrinks with the robot.
+  data_path: data/motion/rx_p2/mirobotA/box_slope
+  reset_range: [0, 100]
+  replay_motion: false
+  object_asset_name: mybox
+  object_body_name: mybox
+  extra_object_names: [stairslope]
+  # EEF offsets from wrist_pitch_link → palm contact center.
+  # From meta.json: object_retarget.contact_eef_offsets (wrist-local).
+  contact_eef_pos_offset:
+    - [ 0.01382, -0.00453, -0.00368]
+    - [ 0.01401,  0.00417, -0.00339]
+  # Unscaled G1 box-local frame; command.py multiplies by sim scale (~0.736).
+  contact_target_pos_offset:
+    - [-0.02079,  0.18000, -0.01168]
+    - [-0.01477, -0.18000,  0.01109]
+
+observation:
+  object_:
+    object_pos_b:    {}
+    object_ori_b:    {}
+    extra_object_pos_b: {}
+    extra_object_ori_b: {}
+  object_geo_:
+    object_points:       {}
+    extra_object_points: {}
+
+randomization:
+  object_body_randomization:
+    static_dynamic_friction_ratio_range: [1.0, 2.0]
+    dynamic_friction_range: [0.3, 0.8]
+    restitution_range: [0.0, 0.2]
+    mass_range: [0.5, 1.0]
+  # Slope task: mybox scaled to BOX_SCALE (~0.736 = LEG_SCALE_POS) so rx_p2's
+  # shorter arms can reach it. Stairslope stays G1-native (position + geometry).
+  body_scale:
+    name: [mybox, stairslope]
+    scale_range: [[0.70, 0.77], [1.0, 1.0]]
+
+reward:
+  # Reuse the anti-hacking overrides from move_mybox — same reward hazards
+  # apply to slope task (policy could lean on box + kick feet).
+  tracking:
+    tracking_lower_body_pos(keypoint_pos_tracking_local_product):
+      body_names: ["[rl]_hip_pitch_link", "[rl]_knee_link", "[rl]_ankle_roll_link"]
+      weight: 1.0
+      sigma: 0.5
+
+  object_tracking:
+    object_pos_tracking: {weight: 2.5, sigma: 0.3}
+    object_ori_tracking: {weight: 1.5, sigma: 0.5}
+    eef_contact_exp:     {weight: 1.0, enabled: true, pos_sigma: 0.2, frc_sigma: 40.0, frc_thres: 10.0, gain: 1.5}
+
+  feet:
+    # Slope task involves varied step heights; loosen air_lift thresholds vs move_mybox.
+    feet_air_time:  {weight: 1.0, enabled: true, body_names: "[rl]_ankle_roll_link", thres: 0.3, soft_discount: 0.3}
+    feet_air_lift:  {weight: 1.0, enabled: true, body_names: "[rl]_ankle_roll_link", low_thres: 0.08, high_thres: 0.15, sigma: 0.5}
+    feet_contact:   {weight: 1.0, enabled: true, body_names: "[rl]_ankle_roll_link", sigma: 0.25}
+
+  loco:
+    joint_pos_limits: {weight: 15.0, joint_names: ".*", soft_factor: 0.8, enabled: true}

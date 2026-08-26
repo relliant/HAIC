@@ -1,0 +1,176 @@
+# @package task
+defaults:
+  - hdmi-base
+  - _self_
+
+robot:
+  name: rx_p2
+  robot_type: rx_p2
+  # wrist_pitch_link is the terminal link; add contact spheres for EEF detection.
+  end_effector_collision_bodies: [l_wrist_pitch_link, r_wrist_pitch_link]
+  end_effector_collision_radius: 0.03
+  contact_sensor_prim_path: "{ENV_REGEX_NS}/Robot/([rl]_ankle_roll_link|[rl]_wrist_pitch_link)"
+  camera_prim_path: "{ENV_REGEX_NS}/Robot/waist_pitch_link"
+  camera_mesh_prim_exprs:
+    - "{ENV_REGEX_NS}/Robot/([rl]_(hip|shoulder|elbow|ankle).*_link)"
+    - "{ENV_REGEX_NS}/Robot/([rl]_wrist_pitch_link)"
+
+action:
+  # Base action_scaling uses .*_ prefix patterns that match r_/l_ — only
+  # wrist joints are missing from the base and must be added here.
+  strict: false
+  require_all_joints: true
+  action_scaling:
+    # Use same keys as hdmi-base so Hydra overwrites rather than accumulates.
+    waist_yaw_joint: 0.55
+    waist_roll_joint: 0.44
+    waist_pitch_joint: 0.44
+    .*_hip_yaw_joint: 0.55
+    .*_hip_roll_joint: 0.35
+    .*_hip_pitch_joint: 0.55
+    .*_knee_joint: 0.35
+    .*_ankle_pitch_joint: 0.25
+    .*_ankle_roll_joint: 0.20
+    .*_shoulder_pitch_joint: 0.44
+    .*_shoulder_roll_joint: 0.44
+    .*_shoulder_yaw_joint: 0.44
+    .*_elbow_joint: 0.44
+    # Wrist joints absent from hdmi-base — new entries only, no collision.
+    .*_wrist_roll_joint: 0.20
+    .*_wrist_pitch_joint: 0.15
+  joint_target_clamp: true
+  joint_target_rate_limit:
+    "[rl]_hip_yaw_joint": 10.0
+    "[rl]_hip_roll_joint": 10.0
+    "[rl]_hip_pitch_joint": 10.0
+    "[rl]_knee_joint": 10.0
+    "[rl]_ankle_pitch_joint": 8.0
+    "[rl]_ankle_roll_joint": 5.0
+    "[rl]_shoulder_pitch_joint": 8.0
+    "[rl]_shoulder_roll_joint": 6.0
+    "[rl]_shoulder_yaw_joint": 8.0
+    "[rl]_elbow_joint": 8.0
+    "[rl]_wrist_roll_joint": 6.0
+    "[rl]_wrist_pitch_joint": 6.0
+    waist_yaw_joint: 8.0
+    waist_roll_joint: 5.0
+    waist_pitch_joint: 5.0
+  reset_residual_blend_steps: 25
+
+command:
+  tracking_keypoint_names:
+    - "[rl]_hip_(pitch|yaw)_link"
+    - "[rl]_knee_link"
+    - "[rl]_ankle_roll_link"
+    - "base_link"
+    - "waist_pitch_link"
+    - "[rl]_shoulder_pitch_link"
+    - "[rl]_elbow_link"
+    - "[rl]_wrist_pitch_link"
+  tracking_joint_names:
+    - "waist_.*_joint"
+    - "[rl]_hip_.*_joint"
+    - "[rl]_knee_joint"
+    - "[rl]_ankle_.*_joint"
+    - "[rl]_shoulder_.*_joint"
+    - "[rl]_elbow_joint"
+    - "[rl]_wrist_.*_joint"
+  root_body_name: base_link
+  contact_eef_body_name: [l_wrist_pitch_link, r_wrist_pitch_link]
+  contact_frc_eef_body_name: [l_wrist_pitch_link, r_wrist_pitch_link]
+
+observation:
+  priv:
+    body_pos_b:  {body_names: "[rl]_ankle_roll_link"}
+    body_vel_b:  {body_names: "[rl]_ankle_roll_link"}
+    body_height: {body_names: ["[rl]_ankle_roll_link", base_link, waist_pitch_link]}
+
+reward:
+  tracking:
+    tracking_upper_body_pos(keypoint_pos_tracking_local_product):
+      body_names: ["[rl]_shoulder_pitch_link", "[rl]_elbow_link", "[rl]_wrist_pitch_link"]
+      weight: 0.5
+      sigma: 0.5
+    tracking_upper_body_ori(keypoint_ori_tracking_local_product):
+      body_names: ["[rl]_shoulder_pitch_link", "[rl]_elbow_link", "[rl]_wrist_pitch_link"]
+      weight: 0.5
+      sigma: 1.0
+    tracking_lower_body_pos(keypoint_pos_tracking_local_product):
+      body_names: ["[rl]_hip_pitch_link", "[rl]_knee_link", "[rl]_ankle_roll_link"]
+      weight: 0.5
+      sigma: 0.5
+    tracking_lower_body_ori(keypoint_ori_tracking_local_product):
+      body_names: ["[rl]_hip_pitch_link", "[rl]_knee_link", "[rl]_ankle_roll_link"]
+      weight: 0.5
+      sigma: 1.0
+    tracking_root_pos(keypoint_pos_tracking_product):
+      body_names: [base_link]
+      weight: 0.5
+      sigma: 0.5
+    tracking_root_ori(keypoint_ori_tracking_product):
+      body_names: [base_link]
+      weight: 0.5
+      sigma: 0.5
+    tracking_body_linvel(keypoint_lin_vel_tracking_product):
+      body_names: [base_link, "[rl]_hip_yaw_link", "[rl]_knee_link", "[rl]_ankle_roll_link", waist_pitch_link, "[rl]_shoulder_pitch_link", "[rl]_elbow_link", "[rl]_wrist_pitch_link"]
+      weight: 0.5
+      sigma: 0.5
+    tracking_body_angvel(keypoint_ang_vel_tracking_product):
+      body_names: [base_link, "[rl]_hip_yaw_link", "[rl]_knee_link", "[rl]_ankle_roll_link", waist_pitch_link, "[rl]_shoulder_pitch_link", "[rl]_elbow_link", "[rl]_wrist_pitch_link"]
+      weight: 0.5
+      sigma: 2.5
+    joint_pos_tracking_product:
+      # Include wrist_roll/pitch — rx_p2 wrist affects palm-box contact orientation.
+      joint_names: ["waist_.*_joint", "[rl]_hip_.*_joint", "[rl]_knee_joint", "[rl]_shoulder_.*_joint", "[rl]_elbow_joint", "[rl]_wrist_.*_joint"]
+      weight: 0.5
+      sigma: 0.25
+    joint_vel_tracking_product:
+      joint_names: ["waist_.*_joint", "[rl]_hip_.*_joint", "[rl]_knee_joint", "[rl]_shoulder_.*_joint", "[rl]_elbow_joint", "[rl]_wrist_.*_joint"]
+      weight: 0.5
+      sigma: 2.5
+  feet:
+    impact_force_l2: {weight: 1.0, enabled: true, body_names: "[rl]_ankle_roll_link"}
+    feet_slip: {weight: 0.5, tolerance: 0.0, enabled: true, body_names: "[rl]_ankle_roll_link"}
+    feet_air_time: {weight: 1.0, enabled: false, body_names: "[rl]_ankle_roll_link", thres: 0.3, soft_discount: 1.0}
+    feet_air_lift: {weight: 1.0, enabled: false, body_names: "[rl]_ankle_roll_link", low_thres: 0.10, high_thres: 0.18, sigma: 1.0}
+    feet_contact: {weight: 1.0, enabled: false, body_names: "[rl]_ankle_roll_link", sigma: 0.25}
+  debug:
+    feet_air_time: {weight: 5.0, enabled: false, body_names: "[rl]_ankle_roll_link", thres: 0.2, soft_discount: 1.0}
+    feet_contact_count: {weight: 1.0, enabled: false, body_names: "[rl]_ankle_roll_link"}
+    root_pos_error(keypoint_pos_error): {body_names: [base_link], weight: 1.0, enabled: false}
+    root_ori_error(keypoint_ori_error): {body_names: [base_link], weight: 1.0, enabled: false}
+    body_pos_error_local(keypoint_pos_error_local):
+      body_names: ["[rl]_hip_pitch_link", "[rl]_knee_link", "[rl]_ankle_roll_link", "[rl]_shoulder_pitch_link", "[rl]_elbow_link", "[rl]_wrist_pitch_link"]
+      weight: 1.0
+      enabled: false
+    body_ori_error_local(keypoint_ori_error_local):
+      body_names: ["[rl]_hip_pitch_link", "[rl]_knee_link", "[rl]_ankle_roll_link", "[rl]_shoulder_pitch_link", "[rl]_elbow_link", "[rl]_wrist_pitch_link"]
+      weight: 1.0
+      enabled: false
+    joint_pos_error:
+      joint_names: ["waist_.*_joint", "[rl]_hip_.*_joint", "[rl]_knee_joint", "[rl]_shoulder_.*_joint", "[rl]_elbow_joint", "[rl]_wrist_.*_joint"]
+      weight: 1.0
+      enabled: false
+
+randomization:
+  perturb_body_materials:
+    # Ankle sole was simplified from 7 rails → 1 box (see URDF), so material
+    # count is now well within the 64K PhysX cap even at 4096 envs.
+    body_names: ["[rl]_ankle_roll_link", l_wrist_pitch_link, r_wrist_pitch_link]
+    static_friction_range: [0.3, 1.6]
+    dynamic_friction_range: [0.3, 1.2]
+    restitution_range: [0.0, 0.2]
+  perturb_body_com:
+    # Perturb COM on both root and torso links (matches G1's [pelvis, torso_link] setup).
+    body_names: [base_link, waist_pitch_link]
+    com_range: [-0.02, 0.02]
+
+termination:
+  cum_body_pos_error: {body_names: base_link, min_steps: 25, threshold: 0.5}
+  cum_body_ori_error: {body_names: base_link, min_steps: 25, threshold: 1.2}
+  # Very tight object thresholds: if the box drifts even 15 cm from its
+  # reference (e.g. because policy only pushes it along the ground while the
+  # reference has already lifted it), the episode terminates early. This
+  # eliminates the "push-only" local optimum from the reward landscape.
+  cum_object_pos_error: {min_steps: 25, threshold: 0.15}
+  cum_object_ori_error: {min_steps: 25, threshold: 0.5}

@@ -3,6 +3,7 @@ import os
 from .objects import *
 from .g1 import *
 from .tienkung import *
+from .rx_p2 import *
 
 
 ASSET_PATH = os.path.dirname(__file__)
@@ -10,6 +11,7 @@ ASSET_PATH = os.path.dirname(__file__)
 ROBOTS = {
     "g1": G1_CYLINDER_CFG,
     "tienkung": TIENKUNG_CFG,
+    "rx_p2": RX_P2_CFG,
 }
 
 OBJECTS = {
