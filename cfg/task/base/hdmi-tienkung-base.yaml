@@ -61,6 +61,9 @@ command:
     - "shoulder_.*_[lr]_joint"
     - "elbow_pitch_[lr]_joint"
   root_body_name: pelvis
+  # Start deployment from a kinematically correct but dynamically stationary pose.
+  # Training keeps the reference velocities because it resets at random motion phases.
+  eval_init_velocity_scale: 0.0
   contact_eef_body_name: [left_hand, right_hand]
   contact_frc_eef_body_name: [left_hand, right_hand]
 
