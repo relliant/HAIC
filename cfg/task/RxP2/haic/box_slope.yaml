@@ -67,7 +67,9 @@ reward:
   object_tracking:
     object_pos_tracking: {weight: 2.5, sigma: 0.3}
     object_ori_tracking: {weight: 1.5, sigma: 0.5}
-    eef_contact_exp:     {weight: 1.0, enabled: true, pos_sigma: 0.2, frc_sigma: 40.0, frc_thres: 10.0, gain: 1.5}
+    # v5: 提高 eef_contact_exp 权重 + gain：让抓握上分明显 dominate 其它 tracking 项，
+    # 逼 policy 学会真正贴稳而不是"手悬在盒子附近拿部分分"。
+    eef_contact_exp:     {weight: 3.0, enabled: true, pos_sigma: 0.2, frc_sigma: 40.0, frc_thres: 10.0, gain: 3.0}
 
   feet:
     # Slope task involves varied step heights; loosen air_lift thresholds vs move_mybox.
@@ -76,4 +78,6 @@ reward:
     feet_contact:   {weight: 1.0, enabled: true, body_names: "[rl]_ankle_roll_link", sigma: 0.25}
 
   loco:
-    joint_pos_limits: {weight: 15.0, joint_names: ".*", soft_factor: 0.8, enabled: true}
+    # v5: joint_pos_limits weight 从 15 降到 5。之前的巨大惩罚让 policy 为了避开
+    # 关节极限而不敢用力抓握（手臂靠近极限时惩罚超过抓握奖励）。
+    joint_pos_limits: {weight: 5.0, joint_names: ".*", soft_factor: 0.8, enabled: true}
