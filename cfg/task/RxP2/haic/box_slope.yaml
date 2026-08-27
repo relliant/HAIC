@@ -26,10 +26,13 @@ command:
   contact_eef_pos_offset:
     - [ 0.01382, -0.00453, -0.00368]
     - [ 0.01401,  0.00417, -0.00339]
-  # Unscaled G1 box-local frame; command.py multiplies by sim scale (~0.736).
+  # Pre-scaled (×0.736) box-local frame. Bug workaround: body_scale randomization
+  # sets asset.spawn.scale_range but command.py reads asset.spawn.scale (=1.0),
+  # so contact_target_pos_offset is NOT auto-scaled at runtime. Values below
+  # match meta.json's surface_contact_anchors exactly.
   contact_target_pos_offset:
-    - [-0.02079,  0.18000, -0.01168]
-    - [-0.01477, -0.18000,  0.01109]
+    - [-0.01530,  0.13246, -0.00860]
+    - [-0.01087, -0.13246,  0.00816]
 
 observation:
   object_:
