@@ -755,6 +755,16 @@ def main():
     unscaled_object_positions = source["body_pos_w"][:frame_count, object_source_index].astype(np.float64).copy()
     source_object_positions = unscaled_object_positions.copy()
 
+    # rx_p2 arms are ~0.66× G1 length. If box xy stays G1-native the box sits
+    # beyond arm reach when robot squats. Scale box xy relative to pelvis so
+    # box↔robot distance shrinks with LEG_SCALE_POS, while keeping box near
+    # its terrain landmark (pelvis moves to the same landmark).
+    pelvis_source_index_early = source_body_index["pelvis"]
+    _pelvis_xy = source["body_pos_w"][:frame_count, pelvis_source_index_early, :2].astype(np.float64)
+    _box_rel_xy = source_object_positions[:, :2] - _pelvis_xy
+    source_object_positions[:, :2] = _pelvis_xy + _box_rel_xy * LEG_SCALE_POS
+    print(f"Box xy: scaled relative to pelvis by LEG_SCALE_POS={LEG_SCALE_POS:.4f}")
+
     # Build a terrain-height function from the extra_object (e.g. stairslope) geometry.
     def _build_terrain_fn():
         if not args.extra_objects:
