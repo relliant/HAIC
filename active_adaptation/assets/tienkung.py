@@ -5,10 +5,10 @@ from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 
 
+_ASSET_DIR = os.path.dirname(os.path.abspath(__file__))
 TIENKUNG_URDF = os.environ.get(
     "TIENKUNG_URDF",
-    "/mnt/data/Project/Teleoperation/WBC-SONIC/gear_sonic/data/assets/"
-    "robot_description/urdf/tienkung/tienkung2_lite.urdf",
+    os.path.join(_ASSET_DIR, "tienkung", "urdf", "tienkung2_lite.urdf"),
 )
 
 
