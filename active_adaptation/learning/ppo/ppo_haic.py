@@ -147,6 +147,17 @@ class GRUModule(nn.Module):
         return (out3, hx.contiguous())
 
 
+class RefJointPos(nn.Module):
+    # Module-level so torch.save can pickle it during ONNX / policy export.
+    def forward(self, ref_jpos, action):
+        return (ref_jpos + action,)
+
+
+class DummyRefJointPos(nn.Module):
+    def forward(self, ref_jpos, action):
+        return action
+
+
 class TransformObject(TensorDictModuleBase):
     def __init__(self, output_dim, in_keys, out_keys):
         super().__init__()
@@ -282,14 +293,6 @@ class PPOHAIC(TensorDictModuleBase):
         # build actor
         if cfg.phase == "train" and cfg.enable_residual_distillation:
             assert REF_JPOS_KEY in observation_spec, f"{REF_JPOS_KEY} should be in observation_spec"
-
-        class RefJointPos(nn.Module):
-            def forward(self, ref_jpos, action):
-                return (ref_jpos + action,)
-
-        class DummyRefJointPos(nn.Module):
-            def forward(self, ref_jpos, action):
-                return action
 
         residual_module_cls = RefJointPos if (
             cfg.phase == "train" and cfg.enable_residual_distillation
