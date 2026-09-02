@@ -608,22 +608,26 @@ class PPOHAIC(TensorDictModuleBase):
                 info["adapt/priv_pred_norm"] = minibatch[PRIV_PRED_KEY].norm(p=2, dim=-1).mean()
 
                 if self.cfg.phase == "train" and self.cfg.enable_residual_distillation:
-                    # residual action distillation
+                    # Stage 1 action distillation: KL(student || teacher), per HAIC paper Eq. (4).
+                    # Prior form was MSE on mean only; KL additionally penalises scale mismatch,
+                    # matching paper's λ_distill·D_KL(π_S || π_T) with λ_distill=1.0.
                     with torch.no_grad():
                         dist_teacher = self.actor.get_dist(minibatch)
-                        
+
                     if self.cfg.distill_with_priv_pred:
                         minibatch[PRIV_PRED_KEY] = minibatch[PRIV_PRED_KEY].detach()
                     else:
                         minibatch[PRIV_PRED_KEY] = minibatch[PRIV_FEATURE_KEY].detach()
                     dist_student = self.actor_adapt.get_dist(minibatch)
-                    
-                    adapt_loss = (dist_teacher.mean - dist_student.mean).square().mean()
+
+                    adapt_loss = D.kl_divergence(dist_student, dist_teacher).mean()
 
                     self.opt_adapt_actor.zero_grad()
                     adapt_loss.backward()
                     self.opt_adapt_actor.step()
                     info["adapt/adapt_loss"] = adapt_loss
+                    with torch.no_grad():
+                        info["adapt/adapt_mean_mse"] = (dist_teacher.mean - dist_student.mean).square().mean()
                 
                 if self.cfg.train_dr_estimator:
                     minibatch[PRIV_PRED_KEY] = minibatch[PRIV_PRED_KEY].detach()

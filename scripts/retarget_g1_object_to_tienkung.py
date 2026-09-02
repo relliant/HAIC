@@ -596,10 +596,31 @@ def main():
     parser.add_argument(
         "--joint-limit-factor",
         type=float,
-        default=0.9,
+        default=0.9,  # 恢复 0.9，让 knee 有足够 flex 空间；B 项已经防内撞
         help=(
             "Fraction of each MuJoCo joint range available to IK, centered on the "
-            "hard limits (default: 0.9, matching the Isaac articulation soft limits)"
+            "hard limits (default: 0.9, matching Isaac articulation soft limits)"
+        ),
+    )
+    parser.add_argument(
+        "--hip-ryaw-reg",
+        type=float,
+        default=1.0,
+        help=(
+            "L2 regularization weight on hip_roll/hip_yaw joints (both sides) in IK "
+            "residual. Pushes these joints toward 0 (upright squat) unless target "
+            "position constraints override. Default: 1.0; use 0 to disable."
+        ),
+    )
+    parser.add_argument(
+        "--arm-symmetry-reg",
+        type=float,
+        default=0.5,
+        help=(
+            "L2 regularization weight enforcing L/R arm-joint symmetry: "
+            "L_elbow=R_elbow, L_shoulder_yaw=R_shoulder_yaw, L_shoulder_roll=-R_shoulder_roll. "
+            "Prevents IK from finding asymmetric arm poses (one straight, one bent) "
+            "when G1 source has symmetric arm joints. Default: 0.5; use 0 to disable."
         ),
     )
     parser.add_argument(
@@ -795,6 +816,22 @@ def main():
     joint_upper = model.jnt_range[joint_ids, 1]
     joint_center = 0.5 * (joint_lower + joint_upper)
     joint_half_range = 0.5 * (joint_upper - joint_lower) * args.joint_limit_factor
+
+    # B: hip_roll/hip_yaw 正则 —— 局部 index 在 TIENKUNG_JOINT_NAMES 顺序里
+    _hip_ryaw_names = ["hip_roll_l_joint", "hip_roll_r_joint",
+                       "hip_yaw_l_joint",  "hip_yaw_r_joint"]
+    hip_ryaw_indices = np.array([TIENKUNG_JOINT_NAMES.index(n) for n in _hip_ryaw_names])
+    hip_ryaw_weight = args.hip_ryaw_reg
+
+    # A: 手臂对称正则 —— IK 逐帧独立求解容易陷"一直一弯"的非对称 local optimum。
+    # G1 源动作 elbow 是 L≈R（都弯 ~72°），shoulder_yaw 也 L≈R，shoulder_roll 是 L=-R（镜像）
+    arm_sym_l_elbow = TIENKUNG_JOINT_NAMES.index("elbow_pitch_l_joint")
+    arm_sym_r_elbow = TIENKUNG_JOINT_NAMES.index("elbow_pitch_r_joint")
+    arm_sym_l_shy   = TIENKUNG_JOINT_NAMES.index("shoulder_yaw_l_joint")
+    arm_sym_r_shy   = TIENKUNG_JOINT_NAMES.index("shoulder_yaw_r_joint")
+    arm_sym_l_shr   = TIENKUNG_JOINT_NAMES.index("shoulder_roll_l_joint")
+    arm_sym_r_shr   = TIENKUNG_JOINT_NAMES.index("shoulder_roll_r_joint")
+    arm_sym_weight  = args.arm_symmetry_reg
     if np.any(joint_half_range <= args.joint_limit_margin):
         raise ValueError("joint-limit-margin leaves an empty IK range")
     ik_joint_lower = joint_center - joint_half_range + args.joint_limit_margin
@@ -809,9 +846,37 @@ def main():
         qpos[0, joint_qpos_indices], ik_joint_lower, ik_joint_upper
     )
     pelvis_source_index = source_body_index["pelvis"]
+
+    # 计算 TienKung 与 G1 的"pelvis-ankle 站立距离"比：TienKung 更长 → 目标 z
+    # 需要按比例拉伸，否则 IK 会把脚踝压到地面下方以满足 G1 pelvis_z 目标。
+    # 用 MJCF 的 pelvis-ankle 站立距离作为 TienKung 值；G1 用 source motion 站立帧的
+    # pelvis-ankle 差。这样比取 hip_pitch_link 更准确（避开 hip 偏移差异）。
+    data.qpos[:] = model.qpos0
+    mujoco.mj_forward(model, data)
+    tk_pelvis_z_stand = data.xpos[target_body_id["pelvis"]][2]
+    tk_ankle_z_stand = data.xpos[target_body_id["ankle_roll_l_link"]][2]
+    tk_leg = tk_pelvis_z_stand - tk_ankle_z_stand
+    g1_stand_frame = int(np.argmax(source["body_pos_w"][:frame_count, pelvis_source_index, 2]))
+    g1_ankle_idx = source_body_index.get("left_ankle_roll_link", None)
+    if g1_ankle_idx is not None:
+        g1_pelvis_stand = float(source["body_pos_w"][g1_stand_frame, pelvis_source_index, 2])
+        g1_ankle_stand = float(source["body_pos_w"][g1_stand_frame, g1_ankle_idx, 2])
+        g1_leg = g1_pelvis_stand - g1_ankle_stand
+        ground_z = g1_ankle_stand
+    else:
+        g1_leg = tk_leg / 1.13
+        ground_z = 0.02
+    leg_ratio = float(tk_leg / g1_leg) if g1_leg > 1e-3 else 1.0
+    print(f"Leg-ratio z-scaling: TienKung pelvis-ankle={tk_leg:.3f}, G1 pelvis-ankle={g1_leg:.3f}, "
+          f"ratio={leg_ratio:.3f}, ground_z={ground_z:.3f}")
+
     for frame in range(frame_count):
         root_target = source["body_pos_w"][frame, pelvis_source_index].astype(np.float64)
+        # 只 scale root_target 的 z：保持 xy 不变，让 pelvis 高度按腿长比拉伸
+        root_target[2] = ground_z + (root_target[2] - ground_z) * leg_ratio
         position_targets = source["body_pos_w"][frame, source_target_indices].astype(np.float64)
+        # 一起 scale 所有 body target 的 z（相对 ground_z），避免 ankle 高权重把脚拉到地下
+        position_targets[:, 2] = ground_z + (position_targets[:, 2] - ground_z) * leg_ratio
         weights = base_weights.copy()
         if "object_contact" in source and bool(source["object_contact"][frame, 0]):
             weights[-2:] = 8.0
@@ -842,12 +907,23 @@ def main():
             root_regularization = (parameters[:3] - root_target) * 1.5
             pose_regularization = (parameters[3:] - initial_joints) * 0.05
             temporal_regularization = (parameters[3:] - previous_joints) * (0.1 if frame else 0.0)
+            # B: 逼 hip_roll/hip_yaw 靠近 0，抑制 IK 用它们抵消位置误差
+            hip_ryaw_regularization = parameters[3:][hip_ryaw_indices] * hip_ryaw_weight
+            # A: 手臂对称约束 —— L/R 尽量对称（elbow/shoulder_yaw 同号相等，shoulder_roll 镜像）
+            joints_after_root = parameters[3:]
+            arm_symmetry_residual = np.array([
+                joints_after_root[arm_sym_l_elbow] - joints_after_root[arm_sym_r_elbow],
+                joints_after_root[arm_sym_l_shy]   - joints_after_root[arm_sym_r_shy],
+                joints_after_root[arm_sym_l_shr]   + joints_after_root[arm_sym_r_shr],
+            ]) * arm_sym_weight
             return np.concatenate(
                 [
                     position_error.reshape(-1),
                     root_regularization,
                     pose_regularization,
                     temporal_regularization,
+                    hip_ryaw_regularization,
+                    arm_symmetry_residual,
                 ]
             )
 
@@ -905,6 +981,17 @@ def main():
             body_id = target_body_id[body_name]
             body_pos[frame, body_index] = data.xpos[body_id]
             body_quat[frame, body_index] = data.xquat[body_id]
+
+    # 补一层小的 floor offset：z-scaling 后仍可能残留 mm 级 penetration
+    ANKLE_CLEARANCE = 0.035
+    foot_indices = [TIENKUNG_BODY_NAMES.index(n) for n in ("ankle_roll_l_link", "ankle_roll_r_link")]
+    min_foot_z = float(body_pos[:, foot_indices, 2].min())
+    if min_foot_z < ANKLE_CLEARANCE:
+        floor_offset = ANKLE_CLEARANCE - min_foot_z
+        body_pos[:, :, 2] += floor_offset
+        qpos[:, 2] += floor_offset
+        # object 不 shift：box 留在地面上
+        print(f"Residual floor offset (robot only): +{floor_offset:.4f} m  (min ankle z was {min_foot_z:.4f} m)")
 
     body_lin_vel = finite_difference(body_pos, fps=float(source_meta["fps"]))
     feet_contact, feet_contact_metadata = infer_feet_contact(

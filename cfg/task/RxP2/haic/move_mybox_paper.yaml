@@ -1,0 +1,88 @@
+# @package task
+# v9 recipe: EXACT copy of v4 (`m8dufod2`), which turned out to be the best
+# sim2real performer among all move_mybox student runs (per user's visual
+# evaluation on trained policies). File name kept as "paper" because v4 IS
+# essentially paper Table X defaults + a minimal balance prior.
+#
+# Diff vs base (hdmi-rx_p2-base + hdmi-base):
+#   1. tracking_upper_body_ori: weight 0.5 -> 1.0, body_names narrowed to
+#      RxP2's actual sim bodies (wrist_pitch not wrist_yaw)
+#   2. tracking_root_ori: weight 0.5 -> 1.0, body_names pelvis -> base_link (RxP2)
+#   3. feet_air_time / feet_air_lift / feet_contact enabled at 0.5 (paper spec)
+#      with tighter feet windows (thres 0.2, air_lift [0.08, 0.15]) to
+#      suppress the "high-lift kick" failure mode.
+#
+# Everything else matches paper Table X:
+#   - Motion tracking: all 0.5 (base default), no waist_ori boost
+#   - Object tracking: 1.0/1.0/1.0, sigma 0.5 (NOT the aggressive 2.5/1.5 with
+#     narrow sigma 0.15 that v2-v6 used)
+#   - eef_contact_exp.gain = 5.0 (base default, NOT the reduced 1.0 that
+#     v2-v6 used) — v4 confirms this doesn't cause reward hacking
+#   - joint_pos_limits.weight = 10.0 (base/paper default)
+#   - No waist_pitch termination override
+defaults:
+  - /task/base/hdmi-rx_p2-base
+  - _self_
+
+name: RxP2TrackMyBox
+
+viewer:
+  env_spacing: 5.0
+  lookat: [0.5, -2.5, 0.8]
+  eye: [3.0, 2.0, 1.0]
+
+terrain: plane
+
+command:
+  data_path: data/motion/rx_p2/mirobotA/box_1
+  reset_range: [0, 100]
+  replay_motion: false
+  object_asset_name: mybox
+  object_body_name: mybox
+  contact_eef_pos_offset:
+    - [-0.01444, -0.00223,  0.00339]
+    - [-0.01385,  0.00180,  0.00546]
+  contact_target_pos_offset:
+    - [-0.12060,  0.18000,  0.02938]
+    - [-0.09147, -0.18000,  0.06549]
+
+observation:
+  object_:
+    object_pos_b: {}
+    object_ori_b: {}
+  object_geo_:
+    object_points: {}
+
+randomization:
+  object_body_randomization:
+    static_dynamic_friction_ratio_range: [1.0, 2.0]
+    dynamic_friction_range: [0.3, 0.8]
+    restitution_range: [0.0, 0.2]
+    mass_range: [0.5, 1.0]
+  body_scale:
+    name: mybox
+    scale_range: [0.95, 1.05]
+
+reward:
+  # Only 2 overrides in the tracking group — balance prior.
+  # Everything else falls back to base 0.5 (paper).
+  tracking:
+    tracking_upper_body_ori(keypoint_ori_tracking_local_product):
+      body_names: ["[rl]_shoulder_pitch_link", "[rl]_elbow_link", "[rl]_wrist_pitch_link"]
+      weight: 1.0
+      sigma: 1.0
+    tracking_root_ori(keypoint_ori_tracking_product):
+      body_names: [base_link]
+      weight: 1.0
+      sigma: 0.5
+
+  # No object_tracking override — base defaults are exactly paper's Table X:
+  # object_pos_tracking 1.0/0.5, object_ori_tracking 1.0/0.5, eef_contact_exp 1.0
+  # (with base gain=5.0 preserved).
+
+  feet:
+    # Enable feet rewards at 0.5 each (paper) with tighter windows to
+    # suppress "high-lift kick" failure mode observed in student v1.
+    feet_air_time:  {weight: 0.5, enabled: true, body_names: "[rl]_ankle_roll_link", thres: 0.2, soft_discount: 1.0}
+    feet_air_lift:  {weight: 0.5, enabled: true, body_names: "[rl]_ankle_roll_link", low_thres: 0.08, high_thres: 0.15, sigma: 1.0}
+    feet_contact:   {weight: 0.5, enabled: true, body_names: "[rl]_ankle_roll_link", sigma: 0.25}

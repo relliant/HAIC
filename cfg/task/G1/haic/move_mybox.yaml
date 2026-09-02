@@ -51,25 +51,23 @@ randomization:
     scale_range: [0.9, 1.1]
 
 reward:
-  # tracking:
-  #   tracking_upper_body_pos(keypoint_pos_tracking_product):
-  #     body_names: [".*_shoulder_pitch_link", ".*_elbow_link", ".*_wrist_yaw_link"]
-  #     weight: 0.5
-  #     sigma: 0.25
-  #   tracking_lower_body_pos(keypoint_pos_tracking_product):
-  #     body_names: [".*_hip_pitch_link", ".*_knee_link", ".*_ankle_roll_link"]
-  #     weight: 0.5
-  #     sigma: 0.5
+  # v2 student: 加 balance prior，对治 v1 训练指标高但 play 前倾的问题。
+  # 参考 RxP2 student v2 (qwes7pqf) 同样 override 让 success 从 19% → 35%。
+  tracking:
+    # 提高 upper body 和 root orientation 权重（base default 0.5 → 1.0），
+    # 抑制 policy 用前倾姿势拿部分 tracking 分。
+    tracking_upper_body_ori(keypoint_ori_tracking_local_product):
+      body_names: [".*_shoulder_pitch_link", ".*_elbow_link", ".*_wrist_yaw_link"]
+      weight: 1.0
+      sigma: 1.0
+    tracking_root_ori(keypoint_ori_tracking_product):
+      body_names: ["pelvis"]
+      weight: 1.0
+      sigma: 0.5
 
-  #   tracking_upper_body_ori(keypoint_ori_tracking_product):
-  #     body_names: [".*_shoulder_pitch_link", ".*_elbow_link", ".*_wrist_yaw_link"]
-  #     weight: 0.5
-  #     sigma: 0.5
-  #   tracking_lower_body_ori(keypoint_ori_tracking_product):
-  #     body_names: [".*_hip_pitch_link", ".*_knee_link", ".*_ankle_roll_link"]
-  #     weight: 0.5
-  #     sigma: 1.0
   feet:
-    feet_air_time:      {weight: 0.5, enabled: true, body_names: .*ankle_roll_link, thres: 0.3, soft_discount: 1.0}
-    feet_air_lift:      {weight: 0.5, enabled: true, body_names: .*ankle_roll_link, low_thres: 0.10, high_thres: 0.18, sigma: 1.0}
+    # 收紧 air_time thres：短步也能拿分，policy 不用大步刷 air_time 分。
+    feet_air_time:      {weight: 0.5, enabled: true, body_names: .*ankle_roll_link, thres: 0.2, soft_discount: 1.0}
+    # 收窄 air_lift 窗口 [0.10, 0.18] → [0.08, 0.15]，抑制高抬腿甩腿。
+    feet_air_lift:      {weight: 0.5, enabled: true, body_names: .*ankle_roll_link, low_thres: 0.08, high_thres: 0.15, sigma: 1.0}
     feet_contact:       {weight: 0.5, enabled: true, body_names: .*ankle_roll_link, sigma: 0.25}

@@ -62,6 +62,23 @@ reward:
       body_names: ["[rl]_hip_pitch_link", "[rl]_knee_link", "[rl]_ankle_roll_link"]
       weight: 1.0        # was 0.5
       sigma: 0.5
+    # v2 student: 提高 orientation tracking 权重，压制"头前倾砸盒子"和上半身姿态漂移
+    # 注意：RxP2 URDF 已合并 fixed joints，仅这些 upper body 有独立刚体
+    tracking_upper_body_ori(keypoint_ori_tracking_local_product):
+      body_names: ["waist_pitch_link",
+                   "[rl]_shoulder_pitch_link", "[rl]_elbow_link", "[rl]_wrist_pitch_link"]
+      weight: 1.0        # was 0.5, base default
+      sigma: 1.0
+    tracking_root_ori(keypoint_ori_tracking_product):
+      body_names: [base_link]
+      weight: 1.0        # was 0.5, base default
+      sigma: 0.5
+    # v3 加了 waist tracking，但 v3 训完 play 依然确定性头砸盒（tracking_waist_ori
+    # 稳态只到 0.75/1.0，反算 waist 弯 ~17°）。v6 大幅加狠：
+    tracking_waist_ori(keypoint_ori_tracking_local_product):
+      body_names: ["waist_pitch_link"]
+      weight: 3.0     # v3: 1.0 → v6: 3.0，upside 提升 3×
+      sigma: 0.15     # v3: 0.3  → v6: 0.15，让 5° 偏离就有明显惩罚（原 20° 才减 51%）
 
   object_tracking:
     # Tighter sigma so "push along ground" gives near-zero reward; only picking
@@ -72,6 +89,19 @@ reward:
     eef_contact_exp:     {weight: 1.0, enabled: true, pos_sigma: 0.2, frc_sigma: 40.0, frc_thres: 10.0, gain: 1.0}
 
   feet:
-    feet_air_time:  {weight: 0.5, enabled: true, body_names: "[rl]_ankle_roll_link", thres: 0.3, soft_discount: 0.3}
-    feet_air_lift:  {weight: 0.5, enabled: true, body_names: "[rl]_ankle_roll_link", low_thres: 0.15, high_thres: 0.30, sigma: 1.0}
+    # v2 student: 收紧 air_time 阈值到 0.2 → 短步也能拿分，policy 不用大步刷 air_time
+    feet_air_time:  {weight: 0.5, enabled: true, body_names: "[rl]_ankle_roll_link", thres: 0.2, soft_discount: 0.3}
+    # v2 student: air_lift 窗口从 [0.15, 0.30] 收窄到 [0.08, 0.15]，抑制搬箱后甩腿高抬
+    feet_air_lift:  {weight: 0.5, enabled: true, body_names: "[rl]_ankle_roll_link", low_thres: 0.08, high_thres: 0.15, sigma: 1.0}
     feet_contact:   {weight: 0.5, enabled: true, body_names: "[rl]_ankle_roll_link", sigma: 0.25}
+
+# v6 student: 硬约束 waist_pitch_link 相对参考位置偏移不超过 10cm 即终止。
+# HAIC termination loading 不支持 parenthetical instance 语法（`name(class)`），只能
+# 直接覆盖 base 的 `cum_body_pos_error_local`（body_names 从 ".*"/0.5m 收窄到 waist/0.1m）。
+# 副作用：其它 body 的 local pos 检查失去，但 cum_body_ori_error_local + cum_body_pos_error
+# (torso) + cum_object_pos_error 已经能覆盖体位漂移的其它模式。
+termination:
+  cum_body_pos_error_local:
+    body_names: "waist_pitch_link"
+    min_steps: 25
+    threshold: 0.1

@@ -1,9 +1,23 @@
+import re as _re
 import torch
 import numpy as np
 from typing import Dict, Tuple, Union, TYPE_CHECKING
 from tensordict import TensorDictBase
 import isaaclab.utils.string as string_utils
 import active_adaptation.utils.symmetry as symmetry_utils
+
+
+def _resolve_matching_names_values(data, names, strict=True):
+    """Wrapper around resolve_matching_names_values that adds strict=False support.
+
+    Isaac Lab's resolve_matching_names_values always raises on unmatched patterns.
+    When strict=False, patterns with no matches are silently dropped before the call.
+    """
+    if not strict:
+        data = {k: v for k, v in data.items() if any(_re.fullmatch(k, n) for n in names)}
+        if not data:
+            return [], [], []
+    return string_utils.resolve_matching_names_values(data, names)
 
 if TYPE_CHECKING:
     from isaaclab.assets import Articulation
@@ -51,7 +65,7 @@ class JointPosition(ActionManager):
     ):
         super().__init__(env)
         self.joint_ids, self.joint_names, self.action_scaling = (
-            string_utils.resolve_matching_names_values(
+            _resolve_matching_names_values(
                 dict(action_scaling), self.asset.joint_names, strict=strict
             )
         )
@@ -76,7 +90,7 @@ class JointPosition(ActionManager):
             if isinstance(joint_target_rate_limit, (int, float)):
                 self.joint_target_rate_limit.fill_(float(joint_target_rate_limit))
             else:
-                rate_ids, _, rate_values = string_utils.resolve_matching_names_values(
+                rate_ids, _, rate_values = _resolve_matching_names_values(
                     dict(joint_target_rate_limit), self.joint_names, strict=False
                 )
                 self.joint_target_rate_limit[rate_ids] = torch.tensor(
