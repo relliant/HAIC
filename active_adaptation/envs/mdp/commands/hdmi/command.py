@@ -39,6 +39,7 @@ class RobotTracking(Command):
             "yaw": (-0., 0.)},
         init_joint_pos_noise: float = 0.0,
         init_joint_vel_noise: float = 0.0,
+        eval_init_velocity_scale: float = 1.0,
         # observation parameters
         future_steps: List[int] = [1, 2, 8, 16],
         call_update: bool = True,
@@ -99,6 +100,9 @@ class RobotTracking(Command):
 
         self.init_joint_pos_noise = init_joint_pos_noise
         self.init_joint_vel_noise = init_joint_vel_noise
+        self.eval_init_velocity_scale = float(eval_init_velocity_scale)
+        if not 0.0 <= self.eval_init_velocity_scale <= 1.0:
+            raise ValueError("eval_init_velocity_scale must be in [0, 1]")
 
         self.first_sample_motion = True
         self.sample_motion = sample_motion
@@ -191,15 +195,29 @@ class RobotTracking(Command):
         if not self.env.training:
             rand_samples.fill_(0.0)
         velocities = torch.cat([init_root_lin_vel, init_root_ang_vel], dim=-1) + rand_samples
+        if not self.env.training:
+            velocities *= self.eval_init_velocity_scale
 
         self.asset.write_root_link_pose_to_sim(torch.cat([init_root_pos, init_root_quat], dim=-1), env_ids=env_ids)
         self.asset.write_root_com_velocity_to_sim(velocities, env_ids=env_ids)
 
         init_joint_pos = motion.joint_pos[:, self.asset_joint_idx_motion]
         init_joint_vel = motion.joint_vel[:, self.asset_joint_idx_motion]
+        if not self.env.training:
+            init_joint_vel = init_joint_vel * self.eval_init_velocity_scale
 
-        joint_pos_noise = sample_uniform(-1, 1, (init_joint_pos.shape[0], init_joint_pos.shape[1]), device=self.device) * self.init_joint_pos_noise
-        joint_vel_noise = sample_uniform(-1, 1, (init_joint_vel.shape[0], init_joint_vel.shape[1]), device=self.device) * self.init_joint_vel_noise
+        # Evaluation/deployment must start from the recorded pose itself.  The base HDMI
+        # config intentionally adds joint noise during training, but carrying it into play
+        # creates an avoidable first-step balance correction on the real robot.
+        eval_scale = self.eval_init_velocity_scale if not self.env.training else 1.0
+        joint_pos_noise_scale = self.init_joint_pos_noise * eval_scale
+        joint_vel_noise_scale = self.init_joint_vel_noise * eval_scale
+        joint_pos_noise = sample_uniform(
+            -1, 1, (init_joint_pos.shape[0], init_joint_pos.shape[1]), device=self.device
+        ) * joint_pos_noise_scale
+        joint_vel_noise = sample_uniform(
+            -1, 1, (init_joint_vel.shape[0], init_joint_vel.shape[1]), device=self.device
+        ) * joint_vel_noise_scale
 
         init_joint_pos += joint_pos_noise
         init_joint_vel += joint_vel_noise

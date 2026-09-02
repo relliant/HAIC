@@ -46,6 +46,8 @@ randomization:
 
 reward:
   feet:
-    feet_air_time: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", thres: 0.6, soft_discount: 1.0}
-    feet_air_lift: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", low_thres: 0.2, high_thres: 0.4, sigma: 1.0}
+    # The 50 Hz retargeted motion has roughly 0.26-0.46 s single-foot air phases
+    # and about 0.05-0.10 m foot clearance above its contact height.
+    feet_air_time: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", thres: 0.3, soft_discount: 1.0}
+    feet_air_lift: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", low_thres: 0.05, high_thres: 0.10, sigma: 1.0}
     feet_contact: {weight: 0.5, enabled: true, body_names: "ankle_roll_[lr]_link", sigma: 0.25}

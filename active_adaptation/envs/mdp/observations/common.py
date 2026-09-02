@@ -119,6 +119,48 @@ class joint_pos_history(Observation):
         joint_pos = joint_pos * self.joint_mask
         joint_pos_selected = joint_pos[:, self.history_steps]
         return joint_pos_selected.reshape(self.num_envs, -1)
+
+
+class joint_vel_history(Observation):
+    """History of measured joint velocities for policies without privileged state."""
+
+    def __init__(
+        self,
+        env,
+        joint_names: str = ".*",
+        history_steps: list[int] = [1],
+        noise_std: float = 0.0,
+    ):
+        super().__init__(env)
+        self.history_steps = history_steps
+        self.buffer_size = max(history_steps) + 1
+        self.noise_std = max(noise_std, 0.0)
+        self.asset: Articulation = self.env.scene["robot"]
+        self.joint_ids, self.joint_names = self.asset.find_joints(joint_names)
+        self.num_joints = len(self.joint_ids)
+        self.joint_ids = torch.tensor(self.joint_ids, device=self.device)
+
+        shape = (self.num_envs, self.buffer_size, self.num_joints)
+        self.joint_vel = torch.zeros(self.num_envs, 2, self.num_joints, device=self.device)
+        self.buffer = torch.zeros(shape, device=self.device)
+
+    def post_step(self, substep):
+        self.joint_vel[:, substep % 2] = self.asset.data.joint_vel[:, self.joint_ids]
+
+    def reset(self, env_ids):
+        current_vel = self.asset.data.joint_vel[env_ids][:, self.joint_ids]
+        self.buffer[env_ids] = current_vel.unsqueeze(1)
+        self.joint_vel[env_ids] = current_vel.unsqueeze(1)
+
+    def update(self):
+        self.buffer = self.buffer.roll(1, 1)
+        joint_vel = self.joint_vel.mean(1)
+        if self.noise_std > 0:
+            joint_vel = random_noise(joint_vel, self.noise_std)
+        self.buffer[:, 0] = joint_vel
+
+    def compute(self):
+        return self.buffer[:, self.history_steps].reshape(self.num_envs, -1)
  
 class prev_actions(Observation):
     def __init__(self, env, steps: int=1, flatten: bool=True, permute: bool=False):
