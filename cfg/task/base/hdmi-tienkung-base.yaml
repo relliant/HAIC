@@ -68,10 +68,10 @@ command:
   contact_frc_eef_body_name: [left_hand, right_hand]
 
 observation:
-  command:
-    ref_joint_vel_future: {}
-  policy:
-    joint_vel_history: {history_steps: [0, 1, 2, 3, 4, 8], noise_std: 0.05}
+  # command:
+  #   ref_joint_vel_future: {}
+  # policy:
+  #   joint_vel_history: {history_steps: [0, 1, 2, 3, 4, 8], noise_std: 0.05}
   priv:
     body_pos_b:  {body_names: "ankle_roll_[lr]_link"}
     body_vel_b:  {body_names: "ankle_roll_[lr]_link"}
