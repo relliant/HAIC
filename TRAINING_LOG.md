@@ -250,34 +250,176 @@ source_object_positions[:, :2] = _pelvis_xy + _box_rel_xy * LEG_SCALE_POS
 - **v4 recipe 本质**：paper Table X + **仅两条 balance 补丁**（upper_body_ori/root_ori 0.5→1.0）+ **feet 收窄窗口**（防止高抬腿甩）。全部其它 reward 项都是 base default（≈ paper）。
 - **F8 → v9 修正**：`move_mybox_paper.yaml` **不应该**是全 paper 0.5 base，而应该是**v4 recipe 复刻**。已按此重写。
 
-#### Student v9 — 待定（**F7-fix 1 + F8**：KL distill + v4 recipe）
+#### F9. `student_residual` 默认开启导致老 checkpoint play 报错 / 摔倒 —— 已移除
 
-- YAML: [jobs/haic_train_v9_paper_reward.yaml](jobs/haic_train_v9_paper_reward.yaml)，**待 v8 出 checkpoint 后填 `__V8_RUN_ID__`**
+`99e68c9`（08-21）给 `PPOConfig` 加了 `student_residual: bool = True`，让 `actor_adapt`（student 分支）输出变成对 `ref_joint_pos` 的**残差**（`ref_jpos + action`），并在 `load_state_dict` 里加了一段"迁移"逻辑：检测到老 checkpoint 没有 `student_residual` 标记时，**用 teacher `actor` 的权重覆盖 student `actor_adapt`**。
+
+- 影响：merge 到主线（`1813489`，09-02）后，play 任何 v3-v6 时代的老 student checkpoint 都会：
+  1. `actor_adapt` 被错误替换成 teacher 权重（teacher 权重接收的是 `PRIV_PRED_KEY` 陌生分布，输出乱）
+  2. 输出又被当成 residual 叠加到 `ref_jpos` 上（关节命令翻倍）
+  3 → **一 play 就摔倒**
+- 修法：**直接移除 `student_residual` 整段逻辑**（不是加开关绕过），[ppo_haic.py](active_adaptation/learning/ppo/ppo_haic.py) 里 `actor_adapt` 恢复成无 residual 的普通 `build_actor` 调用，`load_state_dict` 也去掉迁移分支
+- **意外的一致性**：v4（F8 认定 sim2real 最好的版本）本来就是在这段代码合并**之前**训的，天然不带 residual。所以移除后 v9 的训练方式和 v4 保持一致，不会破坏"v9 vs v4 唯一变量是 teacher checkpoint"的对比设计
+- 已同步到 NAS。**v8 (38321) 训练进程已在内存中运行，不受此文件改动影响**（08-31 提交时的代码快照已固定）；v9 是全新提交，会使用移除后的新代码
+
+#### F10. TienKung obs schema 演进导致老 checkpoint play 报 vecnorm 尺寸不匹配
+
+同一次 merge（`99e68c9`）给 [hdmi-tienkung-base.yaml](cfg/task/base/hdmi-tienkung-base.yaml) 加了 `observation.command.ref_joint_vel_future` 和 `observation.policy.joint_vel_history`（共 ~100 维）。Play 08-28 提交的 TienKung baseline（`w4bwwy81`，326 维 vecnorm）时，当前 env 拼出 426 维 → `vecnorm.load_state_dict` 报 `RuntimeError: size mismatch (426 vs 326)`。
+
+- 修法（play 时用 hydra override 去掉新 obs 项，不改代码）：
+  ```bash
+  python scripts/play.py algo=ppo_haic_train task=TienKung/haic/move_mybox \
+      ~task.observation.command ~task.observation.policy.joint_vel_history \
+      checkpoint_path=run:sztu-humanoid/haic/w4bwwy81
+  ```
+- 新起的 TienKung job 不受影响（用最新 obs schema 训练即可）
+
+#### Student v9 — 40717（**F7-fix 1 + F8 + F9**：KL distill + v4 recipe + no residual）
+
+- Job: **40717**, YAML: [jobs/haic_train_v9_paper_reward.yaml](jobs/haic_train_v9_paper_reward.yaml)
 - Algo: `ppo_haic_finetune`（Stage 2, continue from v8）
+- Checkpoint 源：**v8 (`alw7hil4`)**，起 v9 时 v8 进度 step 42086/76293 (55%)，`success=0.9125`, `priv_loss=0.149`
 - Task config: [cfg/task/RxP2/haic/move_mybox_paper.yaml](cfg/task/RxP2/haic/move_mybox_paper.yaml) —— **精确复刻 v4 recipe**（不是全 paper base）
 - v9 与 v4 的**唯一变量**：teacher checkpoint 源
-  - v4 用旧 MSE-distill teacher (`tlmxqrv4`, 88% success)
-  - v9 用新 KL-distill teacher (v8, 从零训练)
-- v9 意义：**隔离测试 KL distill 相对 MSE distill 的收益**。同 reward recipe 下：
+  - v4 用旧 MSE-distill teacher (`tlmxqrv4`, 88% success)，无 residual（代码更早）
+  - v9 用新 KL-distill teacher (v8, 91%+ success)，同样无 residual（F9 移除后对齐）
+- v9 意义：**隔离测试 KL distill 相对 MSE distill 的收益**。同 reward recipe + 同无 residual 下：
   - 若 v9 > v4 → KL distill 确实改善 student 分支（paper Eq.4 有价值）
   - 若 v9 ≈ v4 → distill loss 类型对最终 student 影响小，sim2real 瓶颈其它地方
   - 若 v9 < v4 → v8 的 KL distill 训练可能有超参需调（λ_distill 太大压坏 student？）
 - 预期：
   - 前 50-100M frames：`train/stats/success` 短期下降（重新收敛到 v9 reward landscape），随后回升
-  - `adapt/priv_loss` 参照系：v4 稳态未记录（用户可从 wandb 补 back），v3/v5/v6 卡 0.55-0.60。v9 应 ≤ v4，理论上应更低
+  - `adapt/priv_loss` 参照系：v3/v5/v6 卡 0.55-0.60；v8 teacher 端已到 0.149。v9 应显著低于 v3-v6
+
+#### F11. **priv_loss 数值纠偏 + "priv_loss 低 ≠ sim2real 好"**
+
+用完整 wandb history（不是单点 summary）核实 v3/v4 最终收敛值后发现之前记录有误：
+
+| Run | priv_loss（**最终收敛值**） | success（最终） | 用户视觉评估 |
+|---|---|---|---|
+| v3 (`5gorecs7`, 76293 iter 跑完) | **0.535** | 68.3% | 有头砸盒问题 |
+| v4 (`m8dufod2`, 76293 iter 跑完) | **~0.90-1.0**（比 v3 还高） | 60-64% | ★ F8 认定 sim2real 最好 ★ |
+
+之前写"v6 priv_loss 卡 0.60"是**v6 只跑 3.5h/2809 步的早期快照**（从 v3 continue 后很快被停），不是收敛值，跟 v3 真实收敛值 0.535 不矛盾。但**关键新发现**：v3 的 priv_loss 比 v4 低近 2 倍，视觉评估却是 v4 更好。→ **priv_loss 只衡量 student 重建特权特征的准确度，不直接衡量策略整体动作质量**。v3 的 waist 硬约束可能让特权状态更容易预测（动作更受限），但代价是姿态不自然。**以后不能只用 priv_loss 判断 sim2real 质量，必须结合 play 可视化**。
+
+#### v9 中期观察（step 15776/76293 = 20.7%，2026-09-03）
+
+| 指标 | v9 | v4 同期（apples-to-apples） |
+|---|---|---|
+| `train/stats/success` | 0.56-0.58 | 0.549-0.559 |
+| `adapt/priv_loss` | 1.14（从初始 13.4 陡降，仍在降） | ~1.00 |
+
+- v9 与 v4 训练轨迹**高度同步**，暂无明显领先或落后
+- priv_loss 从 13.4 起跳到 1.14 是**预期内**现象：v8 (Stage 1) 的 adapt_module 只见过 teacher 走出的"标准"轨迹，切到 `ppo_haic_finetune`（student 自己探索）后遇到陌生状态分布，loss 骤升再逐步收敛——对应论文 Stage 2 "world model continuously adapts to student's exploration" 的机制
+- Termination 分布：`cum_object_pos_error` 占 35%（主要终止原因），因为 paper recipe 的 `object_pos_tracking` 比 v6 宽松（1.0/0.5 vs 2.5/0.15），训练 20% 时还在学精确箱子跟随，预期会随训练下降
+- 结论：训练进度只有 1/5，现在判断好坏太早。下次检查点：50-60% iter，最终仍需 play 可视化验证（不能只看 priv_loss，见 F11）
+
+#### F12. **"假平台期"陷阱** —— step ~16000 处的增速骤降不代表收敛
+
+用户在 v9 step ~17000 (22.3%) 时观察到曲线"看起来接近收敛"。用 4000-step bucket 对 v4 全程曲线复盘后发现：**v4 自己在完全相同的 step 位置（~16000, 也是它自己训练进度的 21%）出现过一样的"增速骤降"假象**：
+
+| Step bucket | v9 success | v4 success（同 step，非同 %） |
+|---|---|---|
+| 0-4000 | 0.379 | 0.387 |
+| 4000-8000 | 0.532 | 0.528 |
+| 8000-12000 | 0.552 | 0.548 |
+| 12000-16000 | 0.562 | 0.554 |
+| 16000-20000 | 0.565 | 0.564 |
+
+两条曲线几乎逐点重合。但 v4 完整曲线告诉我们后续走向：
+
+| Step bucket | v4 success |
+|---|---|
+| 16000-20000 | 0.564 |
+| 32000-48000 | 0.59→0.61 |
+| 64000-76000（终，96h 跑完） | **0.62-0.63**（涨 7 个百分点） |
+
+即：v4 在 step 0-4000 快速爬升到 0.53，然后 4000-16000（占总训练 16%）几乎停滞在 0.55-0.56，**如果那时候看曲线也会得出"接近收敛"的错误判断** —— 但实际上后续 60000 步（78% 的训练量）里持续缓慢爬升，最终多涨了 7 个百分点才真正收敛。
+
+**结论**：`success` 曲线的增速在训练早期（~20% 处）出现骤降是这个 task 的**正常曲线形状**，不是收敛信号。**判断是否真收敛，至少要看到 50%+ iter 之后曲线是否还在爬**，不能只看局部斜率变化。v9 目前（22.3%）远没到能下结论的阶段。
+
+#### F13. G1 student v2 参考排查 —— `cum_object_pos_error` termination 阈值是隐藏的结构性差异
+
+用户要求排查"G1 student v2 表现很好"（priv_loss **0.341**, success **92.2%**，`ymc396np`）有没有可参考之处。核实结论：
+
+1. **Reward recipe 没有新东西可抄**：RxP2 v4 早就照抄了 G1 v2 的 recipe（v4 的 exp_name 就叫 `g1v2-recipe`），v9（继承 v4）在 reward 层面已经和 G1 v2 几乎一致（`tracking_upper_body_ori/root_ori` weight 1.0、`object_pos_tracking` 1.0/sigma 0.5、`eef_contact_exp.gain=5.0`、`feet_air_time thres=0.2` 全部对得上）。
+2. **但发现一个藏在 base 配置里的结构性差异**：`cum_object_pos_error` termination threshold —— G1 继承 `hdmi-base.yaml` 的 **0.5m**（base default），RxP2 继承 `hdmi-rx_p2-base.yaml` 里专门收紧到 **0.15m**（[hdmi-rx_p2-base.yaml:171-175](cfg/task/base/hdmi-rx_p2-base.yaml#L171-L175)，注释写明当年是为了防"只推不搬"的 reward hack）。这条不在 `move_mybox.yaml` 里，容易被忽略。
+3. **实测影响（wandb termination 归因占比）**：
+
+   | | G1 v2 (`ymc396np`) | RxP2 v9（同期训练进度） |
+   |---|---|---|
+   | `cum_object_pos_error` 占终止原因 | **0.8%** | **35.5%** |
+
+   43 倍差异。RxP2 几乎三分之一的 episode 因箱子稍微偏移就被提前砍断，训练信号被频繁打断，可能是 RxP2 系列 priv_loss/success 普遍不如 G1 v2 的重要原因之一。
+4. **假设**：这条阈值是为了防"从零训 teacher"阶段的 reward hack，但 v9 是从已经训好的 v8 teacher（success 91%+）finetune，push-only 早就不是问题了，继续用这么严的阈值可能已经过度约束。
+
+#### Student v10 — 41472（**F13 验证**：放宽 `cum_object_pos_error` 阈值）
+
+- Job: **41472**, YAML: [jobs/haic_train_v10_loose_termination.yaml](jobs/haic_train_v10_loose_termination.yaml)
+- 与 v9 的**唯一变量**：`task.termination.cum_object_pos_error.threshold` 从 0.15 → **0.5**（G1/base default），通过 hydra CLI override 而非新建 task yaml（不影响 `move_mybox_paper.yaml` 本身，也不影响 rx_p2-base 共享配置）
+- Checkpoint 源：**精确锁定 v9 用的同一个 checkpoint** `run:sztu-humanoid/haic/alw7hil4:42000`（v8 的 checkpoint_42000.pt），避免"teacher 版本不同"这个额外变量混进来
+- 已验证 hydra 存档 `config.yaml` 里 `cum_object_pos_error: {threshold: 0.5}` 生效
+- 预期：
+  - 若 F13 假设成立 → v10 的 `cum_object_pos_error` termination 占比应显著低于 v9 的 35.5%，success/priv_loss 曲线应比 v9 更快爬升，向 G1 v2 的水平靠近
+  - 若 v10 ≈ v9 或更差 → 说明 termination 阈值不是主因，RxP2 vs G1 的差距更可能来自机身本身的动力学差异（G1 更重更稳定）或其它未识别因素
+
+#### v10 早期验证（step ~830/76293 = 1.1%，2026-09-03）—— **F13 假设强烈成立**
+
+用户目测已经感觉 v10 明显好于之前的 RxP2 student 版本，拉 wandb 数据核实（v9/v10 严格同 step 对比，非同训练时长）：
+
+| 指标 | v9 @ step 832 | v10 @ step 834 |
+|---|---|---|
+| `train/stats/success` | 0.264 | **0.767**（近 3 倍） |
+| `cum_object_pos_error` 终止占比 | 60.5% | **5.2%**（降 12 倍） |
+| `episode_len` | — | 418 步（明显变长） |
+| `adapt/priv_loss` | 2.45 | **4.30**（反而更高） |
+
+- **success 爬升速度远超历史模式**：v10 step 480 就到 0.50，step 800 到 0.77；而 v9/v4 历史上要到 step ~4000 才勉强到 0.51-0.53，然后卡在 0.55-0.56 一大段（见 F12）
+- **反常但可解释的信号**：priv_loss 比 v9 同期更高。推测原因：episode 变长（418 步）→ policy 探索的状态范围更广 → adapt_module 短期内遇到更多没见过的 proprio-priv 配对，预测更难。不代表方向错，success/termination 已经强烈支持 F13 的机制（少被打断 → 能走完流程 → 更容易被评估为成功）
+- **提醒**（复用 F12 教训）：不能因为早期曲线好看就下"已收敛"结论，priv_loss 的追赶情况需要在 20-30% iter 时再核实
+
+#### v9 / v10 最终结果对比（均已 SUCCEEDED 跑完，2026-09-07）
+
+| | v9（100%，`7d5db48z`） | v10（100%，`0i18d171`） |
+|---|---|---|
+| **success（终值）** | 0.644 | **0.914**（+27 个百分点） |
+| **priv_loss（终值）** | **1.081** | 2.190（更高） |
+
+F13 假设在收敛后依然成立：放宽 `cum_object_pos_error` 阈值让 success 大幅提升，但 priv_loss 终值反而更高，说明"任务完成率"和"student 对特权特征的重建精度"这两个指标出现了背离——放宽约束换来了更长、更完整的 episode（更容易被判定"完成"），但 adapt_module 要预测的状态分布更宽，重建误差不降反升。
+
+#### F14. 排查 v10 priv_loss 偏高是否是 KL distill 造成——用 v9/v10 共享同一 checkpoint 已可排除
+
+v9 和 v10 用的是**完全同一个 v8 checkpoint**（`alw7hil4:42000`，同样的 KL-distill 产物），唯一变量是 termination 阈值。如果 priv_loss 偏高是蒸馏方案（KL vs 旧 MSE）造成的，v9 应该也会卡住——但 v9 全程稳步下降到 1.08，只有 v10 卡在 2+。这已经从逻辑上排除了"KL distill 导致 priv_loss 变差"的假设：Stage 1 的蒸馏代码（KL 或 MSE）只在 `phase=="train"` 时执行（[ppo_haic.py:610](active_adaptation/learning/ppo/ppo_haic.py#L610)），v9/v10 都是 `phase=="finetune"`，根本不会跑到这段代码。`adapt/priv_loss` 衡量的是完全独立的另一件事（`adapt_module` 从 proprio 重建 `priv_feature` 的误差，即 L_WM 的 priv 项）。
+
+#### Student v11 — 44926（**F14 二次验证**：换回 v4 当年用的 MSE-distill teacher）
+
+尽管逻辑上已经排除了蒸馏方案的影响，用户要求做一次直接对照实验，用 v4 当时实际使用的 MSE-distill teacher（`tlmxqrv4`）替换 v10 的 KL-distill teacher（v8），其它全部保持和 v10 完全一致：
+
+- Job: **44926**, YAML: [jobs/haic_train_v11_mse_teacher_loose_term.yaml](jobs/haic_train_v11_mse_teacher_loose_term.yaml)
+- 与 v10 的**唯一变量**：checkpoint 源 —— `run:sztu-humanoid/haic/tlmxqrv4`（v4 当年用的原始 teacher，MSE-distill 时代，无 residual）替换 v10 用的 `alw7hil4:42000`（v8, KL-distill）
+- 其它保持和 v10 完全相同：`task=RxP2/haic/move_mybox_paper` + `task.termination.cum_object_pos_error.threshold=0.5`
+- 已验证：hydra 存档 `config.yaml` 里 `checkpoint_path: run:sztu-humanoid/haic/tlmxqrv4`、`termination.cum_object_pos_error: {threshold: 0.5}`、`algo.phase: finetune` 均生效；全部子模块（`actor`/`actor_adapt`/`adapt_module`/`critic` 等）从 checkpoint 成功加载
+- 预期：
+  - 若 v11 的 priv_loss 依然卡在高位（类似 v10 的 2+）→ 坐实"termination 放宽导致探索范围变大"才是 priv_loss 偏高的原因，跟蒸馏方案（KL/MSE）无关，F14 得到双重验证
+  - 若 v11 的 priv_loss 明显更低（接近 v9 的 1.08 或更低）→ 说明蒸馏方案和 termination 之间存在未预料的交互作用，需要重新分析
 
 **总览**：rx_p2 mybox student 谱系：
 ```
-teacher tlmxqrv4 (88%) [MSE distill 时代]
+teacher tlmxqrv4 (88%) [MSE distill 时代, 无 residual]
     └── v2 (qwes7pqf, 52%)
     │         └── v3 (5gorecs7 = 36139, 67%) [waist tight-sigma] × SUCCEEDED 92h
-    │                   ├── v5 (37113, continue v3) [还在跑]
+    │                   ├── v5 (37113, continue v3) × SUCCEEDED 88h
     │                   └── v6 (38148, 64%, waist_ori 2.03) [收敛但不比 v3 好] ← 停
     └── v4 (m8dufod2 = 36134, minimal G1v2 recipe) ★ 用户判定 sim2real 最好 ★ SUCCEEDED 89h
+    │
+    └── v11 (44926) [同 v10 recipe + F14: 换回 tlmxqrv4 (MSE-distill teacher)] ← 训练中
 
-v8 (38321) [F7-fix 1: KL distill teacher, Stage 1 from scratch] ← 训练中
-    └── v9 [F7-fix 1 + F8: KL distill teacher + v4 recipe]  ← v8 训完后起
+v8 (38321) [F7-fix 1: KL distill teacher, Stage 1 from scratch, success 92.9%+] SUCCEEDED
+    ├── v9 (40717) [F7-fix 1 + F8 + F9: KL distill teacher + v4 recipe + no residual] SUCCEEDED, success 64.4%, priv_loss 1.08
+    └── v10 (41472) [同 v9 + F13: 放宽 object_pos_error termination 0.15→0.5] SUCCEEDED, success 91.4%, priv_loss 2.19
 ```
+
+参考对照：G1 student v2 (`ymc396np`, priv_loss 0.341, success 92.2%, `cum_object_pos_error` 终止占比 0.8%)
 
 #### 提交前的失败注脚 —— body_names 必须只列 sim 里存在的刚体
 
