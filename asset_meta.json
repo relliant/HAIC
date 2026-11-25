@@ -3,7 +3,7 @@
         "pos": [
             0.0,
             0.0,
-            0.89
+            0.65
         ],
         "rot": [
             1.0,
@@ -22,130 +22,137 @@
             0.0
         ],
         "joint_pos": {
-            "hip_roll_l_joint": 0.0,
-            "hip_pitch_l_joint": -0.5,
-            "hip_yaw_l_joint": 0.0,
-            "knee_pitch_l_joint": 1.0,
-            "ankle_pitch_l_joint": -0.5,
-            "ankle_roll_l_joint": 0.0,
-            "hip_roll_r_joint": 0.0,
-            "hip_pitch_r_joint": -0.5,
-            "hip_yaw_r_joint": 0.0,
-            "knee_pitch_r_joint": 1.0,
-            "ankle_pitch_r_joint": -0.5,
-            "ankle_roll_r_joint": 0.0,
-            "shoulder_pitch_l_joint": 0.0,
-            "shoulder_roll_l_joint": 0.1,
-            "shoulder_yaw_l_joint": 0.0,
-            "elbow_pitch_l_joint": -0.3,
-            "shoulder_pitch_r_joint": 0.0,
-            "shoulder_roll_r_joint": -0.1,
-            "shoulder_yaw_r_joint": 0.0,
-            "elbow_pitch_r_joint": -0.3
+            "r_hip_pitch_joint": -0.3,
+            "r_knee_joint": 0.6,
+            "r_ankle_pitch_joint": -0.3,
+            "l_hip_pitch_joint": -0.3,
+            "l_knee_joint": 0.6,
+            "l_ankle_pitch_joint": -0.3,
+            "r_shoulder_roll_joint": -0.1,
+            "l_shoulder_roll_joint": 0.1
         },
         "joint_vel": {
             ".*": 0.0
         }
     },
     "body_names_isaac": [
-        "pelvis",
-        "head",
-        "hip_roll_l_link",
-        "hip_roll_r_link",
-        "shoulder_pitch_l_link",
-        "shoulder_pitch_r_link",
-        "hip_pitch_l_link",
-        "hip_pitch_r_link",
-        "shoulder_roll_l_link",
-        "shoulder_roll_r_link",
-        "hip_yaw_l_link",
-        "hip_yaw_r_link",
-        "shoulder_yaw_l_link",
-        "shoulder_yaw_r_link",
-        "knee_pitch_l_link",
-        "knee_pitch_r_link",
-        "elbow_pitch_l_link",
-        "elbow_pitch_r_link",
-        "ankle_pitch_l_link",
-        "ankle_pitch_r_link",
-        "left_hand",
-        "right_hand",
-        "ankle_roll_l_link",
-        "ankle_roll_r_link"
+        "base_link",
+        "l_hip_pitch_link",
+        "r_hip_pitch_link",
+        "waist_yaw_link",
+        "l_hip_roll_link",
+        "r_hip_roll_link",
+        "waist_roll_link",
+        "l_hip_yaw_link",
+        "r_hip_yaw_link",
+        "waist_pitch_link",
+        "l_knee_link",
+        "r_knee_link",
+        "l_shoulder_pitch_link",
+        "r_shoulder_pitch_link",
+        "l_ankle_pitch_link",
+        "r_ankle_pitch_link",
+        "l_shoulder_roll_link",
+        "r_shoulder_roll_link",
+        "l_ankle_roll_link",
+        "r_ankle_roll_link",
+        "l_shoulder_yaw_link",
+        "r_shoulder_yaw_link",
+        "l_elbow_link",
+        "r_elbow_link",
+        "l_wrist_roll_link",
+        "r_wrist_roll_link",
+        "l_wrist_pitch_link",
+        "r_wrist_pitch_link"
     ],
     "joint_names_isaac": [
-        "hip_roll_l_joint",
-        "hip_roll_r_joint",
-        "shoulder_pitch_l_joint",
-        "shoulder_pitch_r_joint",
-        "hip_pitch_l_joint",
-        "hip_pitch_r_joint",
-        "shoulder_roll_l_joint",
-        "shoulder_roll_r_joint",
-        "hip_yaw_l_joint",
-        "hip_yaw_r_joint",
-        "shoulder_yaw_l_joint",
-        "shoulder_yaw_r_joint",
-        "knee_pitch_l_joint",
-        "knee_pitch_r_joint",
-        "elbow_pitch_l_joint",
-        "elbow_pitch_r_joint",
-        "ankle_pitch_l_joint",
-        "ankle_pitch_r_joint",
-        "ankle_roll_l_joint",
-        "ankle_roll_r_joint"
+        "l_hip_pitch_joint",
+        "r_hip_pitch_joint",
+        "waist_yaw_joint",
+        "l_hip_roll_joint",
+        "r_hip_roll_joint",
+        "waist_roll_joint",
+        "l_hip_yaw_joint",
+        "r_hip_yaw_joint",
+        "waist_pitch_joint",
+        "l_knee_joint",
+        "r_knee_joint",
+        "l_shoulder_pitch_joint",
+        "r_shoulder_pitch_joint",
+        "l_ankle_pitch_joint",
+        "r_ankle_pitch_joint",
+        "l_shoulder_roll_joint",
+        "r_shoulder_roll_joint",
+        "l_ankle_roll_joint",
+        "r_ankle_roll_joint",
+        "l_shoulder_yaw_joint",
+        "r_shoulder_yaw_joint",
+        "l_elbow_joint",
+        "r_elbow_joint",
+        "l_wrist_roll_joint",
+        "r_wrist_roll_joint",
+        "l_wrist_pitch_joint",
+        "r_wrist_pitch_joint"
     ],
     "actuators": {
         "legs": {
             "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
             "joint_names_expr": [
-                "hip_roll_.*_joint",
-                "hip_pitch_.*_joint",
-                "hip_yaw_.*_joint",
-                "knee_pitch_.*_joint"
+                "[rl]_hip_pitch_joint",
+                "[rl]_hip_roll_joint",
+                "[rl]_knee_joint"
             ],
             "effort_limit": {
-                "hip_roll_.*_joint": 180.0,
-                "hip_pitch_.*_joint": 300.0,
-                "hip_yaw_.*_joint": 180.0,
-                "knee_pitch_.*_joint": 300.0
+                "[rl]_hip_pitch_joint": 40.6,
+                "[rl]_hip_roll_joint": 40.6,
+                "[rl]_knee_joint": 40.6
             },
             "velocity_limit": {
-                "hip_roll_.*_joint": 15.6,
-                "hip_pitch_.*_joint": 15.6,
-                "hip_yaw_.*_joint": 15.6,
-                "knee_pitch_.*_joint": 15.6
+                "[rl]_hip_pitch_joint": 10.0,
+                "[rl]_hip_roll_joint": 10.0,
+                "[rl]_knee_joint": 10.0
             },
             "effort_limit_sim": {
-                "hip_roll_.*_joint": 180.0,
-                "hip_pitch_.*_joint": 300.0,
-                "hip_yaw_.*_joint": 180.0,
-                "knee_pitch_.*_joint": 300.0
+                "[rl]_hip_pitch_joint": 40.6,
+                "[rl]_hip_roll_joint": 40.6,
+                "[rl]_knee_joint": 40.6
             },
             "velocity_limit_sim": {
-                "hip_roll_.*_joint": 15.6,
-                "hip_pitch_.*_joint": 15.6,
-                "hip_yaw_.*_joint": 15.6,
-                "knee_pitch_.*_joint": 15.6
+                "[rl]_hip_pitch_joint": 10.0,
+                "[rl]_hip_roll_joint": 10.0,
+                "[rl]_knee_joint": 10.0
             },
             "stiffness": {
-                "hip_roll_.*_joint": 700.0,
-                "hip_pitch_.*_joint": 700.0,
-                "hip_yaw_.*_joint": 500.0,
-                "knee_pitch_.*_joint": 700.0
+                "[rl]_hip_pitch_joint": 100.0,
+                "[rl]_hip_roll_joint": 100.0,
+                "[rl]_knee_joint": 100.0
             },
             "damping": {
-                "hip_roll_.*_joint": 10.0,
-                "hip_pitch_.*_joint": 10.0,
-                "hip_yaw_.*_joint": 5.0,
-                "knee_pitch_.*_joint": 10.0
+                "[rl]_hip_pitch_joint": 2.0,
+                "[rl]_hip_roll_joint": 2.0,
+                "[rl]_knee_joint": 2.0
             },
             "armature": {
-                "hip_roll_.*_joint": 0.0103,
-                "hip_pitch_.*_joint": 0.0251,
-                "hip_yaw_.*_joint": 0.0103,
-                "knee_pitch_.*_joint": 0.0251
+                "[rl]_hip_pitch_joint": 0.003,
+                "[rl]_hip_roll_joint": 0.003,
+                "[rl]_knee_joint": 0.003
             },
+            "friction": null,
+            "dynamic_friction": null,
+            "viscous_friction": null
+        },
+        "hip_yaw": {
+            "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+            "joint_names_expr": [
+                "[rl]_hip_yaw_joint"
+            ],
+            "effort_limit": 18.4,
+            "velocity_limit": 13.7,
+            "effort_limit_sim": 18.4,
+            "velocity_limit_sim": 13.7,
+            "stiffness": 50.0,
+            "damping": 1.0,
+            "armature": 0.002,
             "friction": null,
             "dynamic_friction": null,
             "viscous_friction": null
@@ -153,37 +160,58 @@
         "feet": {
             "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
             "joint_names_expr": [
-                "ankle_pitch_.*_joint",
-                "ankle_roll_.*_joint"
+                "[rl]_ankle_pitch_joint",
+                "[rl]_ankle_roll_joint"
             ],
-            "effort_limit": {
-                "ankle_pitch_.*_joint": 60.0,
-                "ankle_roll_.*_joint": 30.0
-            },
-            "velocity_limit": {
-                "ankle_pitch_.*_joint": 12.8,
-                "ankle_roll_.*_joint": 7.8
-            },
-            "effort_limit_sim": {
-                "ankle_pitch_.*_joint": 60.0,
-                "ankle_roll_.*_joint": 30.0
-            },
-            "velocity_limit_sim": {
-                "ankle_pitch_.*_joint": 12.8,
-                "ankle_roll_.*_joint": 7.8
-            },
+            "effort_limit": 36.8,
+            "velocity_limit": 13.7,
+            "effort_limit_sim": 36.8,
+            "velocity_limit_sim": 13.7,
             "stiffness": {
-                "ankle_pitch_.*_joint": 30.0,
-                "ankle_roll_.*_joint": 16.8
+                "[rl]_ankle_pitch_joint": 20.0,
+                "[rl]_ankle_roll_joint": 20.0
             },
             "damping": {
-                "ankle_pitch_.*_joint": 2.5,
-                "ankle_roll_.*_joint": 1.4
+                "[rl]_ankle_pitch_joint": 1.5,
+                "[rl]_ankle_roll_joint": 1.5
             },
             "armature": {
-                "ankle_pitch_.*_joint": 0.003597,
-                "ankle_roll_.*_joint": 0.003597
+                "[rl]_ankle_pitch_joint": 0.002,
+                "[rl]_ankle_roll_joint": 0.002
             },
+            "friction": null,
+            "dynamic_friction": null,
+            "viscous_friction": null
+        },
+        "waist": {
+            "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+            "joint_names_expr": [
+                "waist_roll_joint",
+                "waist_pitch_joint"
+            ],
+            "effort_limit": 36.8,
+            "velocity_limit": 13.7,
+            "effort_limit_sim": 36.8,
+            "velocity_limit_sim": 13.7,
+            "stiffness": 100.0,
+            "damping": 2.5,
+            "armature": 0.003,
+            "friction": null,
+            "dynamic_friction": null,
+            "viscous_friction": null
+        },
+        "waist_yaw": {
+            "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+            "joint_names_expr": [
+                "waist_yaw_joint"
+            ],
+            "effort_limit": 40.6,
+            "velocity_limit": 10.0,
+            "effort_limit_sim": 40.6,
+            "velocity_limit_sim": 10.0,
+            "stiffness": 100.0,
+            "damping": 3.0,
+            "armature": 0.003,
             "friction": null,
             "dynamic_friction": null,
             "viscous_friction": null
@@ -191,52 +219,78 @@
         "arms": {
             "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
             "joint_names_expr": [
-                "shoulder_pitch_.*_joint",
-                "shoulder_roll_.*_joint",
-                "shoulder_yaw_.*_joint",
-                "elbow_pitch_.*_joint"
+                "[rl]_shoulder_pitch_joint",
+                "[rl]_shoulder_roll_joint",
+                "[rl]_shoulder_yaw_joint",
+                "[rl]_elbow_joint"
             ],
             "effort_limit": {
-                "shoulder_pitch_.*_joint": 52.5,
-                "shoulder_roll_.*_joint": 52.5,
-                "shoulder_yaw_.*_joint": 52.5,
-                "elbow_pitch_.*_joint": 52.5
+                "[rl]_shoulder_pitch_joint": 40.6,
+                "[rl]_shoulder_roll_joint": 18.4,
+                "[rl]_shoulder_yaw_joint": 18.4,
+                "[rl]_elbow_joint": 18.4
             },
             "velocity_limit": {
-                "shoulder_pitch_.*_joint": 14.1,
-                "shoulder_roll_.*_joint": 14.1,
-                "shoulder_yaw_.*_joint": 14.1,
-                "elbow_pitch_.*_joint": 14.1
+                "[rl]_shoulder_pitch_joint": 10.0,
+                "[rl]_shoulder_roll_joint": 13.7,
+                "[rl]_shoulder_yaw_joint": 13.7,
+                "[rl]_elbow_joint": 13.7
             },
             "effort_limit_sim": {
-                "shoulder_pitch_.*_joint": 52.5,
-                "shoulder_roll_.*_joint": 52.5,
-                "shoulder_yaw_.*_joint": 52.5,
-                "elbow_pitch_.*_joint": 52.5
+                "[rl]_shoulder_pitch_joint": 40.6,
+                "[rl]_shoulder_roll_joint": 18.4,
+                "[rl]_shoulder_yaw_joint": 18.4,
+                "[rl]_elbow_joint": 18.4
             },
             "velocity_limit_sim": {
-                "shoulder_pitch_.*_joint": 14.1,
-                "shoulder_roll_.*_joint": 14.1,
-                "shoulder_yaw_.*_joint": 14.1,
-                "elbow_pitch_.*_joint": 14.1
+                "[rl]_shoulder_pitch_joint": 10.0,
+                "[rl]_shoulder_roll_joint": 13.7,
+                "[rl]_shoulder_yaw_joint": 13.7,
+                "[rl]_elbow_joint": 13.7
             },
             "stiffness": {
-                "shoulder_pitch_.*_joint": 60.0,
-                "shoulder_roll_.*_joint": 20.0,
-                "shoulder_yaw_.*_joint": 10.0,
-                "elbow_pitch_.*_joint": 10.0
+                "[rl]_shoulder_pitch_joint": 100.0,
+                "[rl]_shoulder_roll_joint": 100.0,
+                "[rl]_shoulder_yaw_joint": 60.0,
+                "[rl]_elbow_joint": 80.0
             },
             "damping": {
-                "shoulder_pitch_.*_joint": 3.0,
-                "shoulder_roll_.*_joint": 1.5,
-                "shoulder_yaw_.*_joint": 1.0,
-                "elbow_pitch_.*_joint": 1.0
+                "[rl]_shoulder_pitch_joint": 3.0,
+                "[rl]_shoulder_roll_joint": 3.0,
+                "[rl]_shoulder_yaw_joint": 2.0,
+                "[rl]_elbow_joint": 2.5
             },
             "armature": {
-                "shoulder_pitch_.*_joint": 0.003597,
-                "shoulder_roll_.*_joint": 0.003597,
-                "shoulder_yaw_.*_joint": 0.003597,
-                "elbow_pitch_.*_joint": 0.003597
+                "[rl]_shoulder_pitch_joint": 0.002,
+                "[rl]_shoulder_roll_joint": 0.002,
+                "[rl]_shoulder_yaw_joint": 0.002,
+                "[rl]_elbow_joint": 0.002
+            },
+            "friction": null,
+            "dynamic_friction": null,
+            "viscous_friction": null
+        },
+        "wrists": {
+            "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+            "joint_names_expr": [
+                "[rl]_wrist_roll_joint",
+                "[rl]_wrist_pitch_joint"
+            ],
+            "effort_limit": 18.4,
+            "velocity_limit": 13.7,
+            "effort_limit_sim": 18.4,
+            "velocity_limit_sim": 13.7,
+            "stiffness": {
+                "[rl]_wrist_roll_joint": 50.0,
+                "[rl]_wrist_pitch_joint": 50.0
+            },
+            "damping": {
+                "[rl]_wrist_roll_joint": 1.5,
+                "[rl]_wrist_pitch_joint": 1.5
+            },
+            "armature": {
+                "[rl]_wrist_roll_joint": 0.002,
+                "[rl]_wrist_pitch_joint": 0.002
             },
             "friction": null,
             "dynamic_friction": null,
@@ -244,69 +298,90 @@
         }
     },
     "default_joint_pos": [
+        -0.30000001192092896,
+        -0.30000001192092896,
         0.0,
         0.0,
         0.0,
         0.0,
-        -0.5,
-        -0.5,
+        0.0,
+        0.0,
+        0.0,
+        0.6000000238418579,
+        0.6000000238418579,
+        0.0,
+        0.0,
+        -0.30000001192092896,
+        -0.30000001192092896,
         0.10000000149011612,
         -0.10000000149011612,
         0.0,
         0.0,
         0.0,
         0.0,
-        1.0,
-        1.0,
-        -0.30000001192092896,
-        -0.30000001192092896,
-        -0.5,
-        -0.5,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
         0.0,
         0.0
     ],
     "stiffness": [
-        700.0,
-        700.0,
-        60.0,
-        60.0,
-        700.0,
-        700.0,
+        100.0,
+        100.0,
+        100.0,
+        100.0,
+        100.0,
+        100.0,
+        50.0,
+        50.0,
+        100.0,
+        100.0,
+        100.0,
+        100.0,
+        100.0,
         20.0,
         20.0,
-        500.0,
-        500.0,
-        10.0,
-        10.0,
-        700.0,
-        700.0,
-        10.0,
-        10.0,
-        30.0,
-        30.0,
-        16.799999237060547,
-        16.799999237060547
+        100.0,
+        100.0,
+        20.0,
+        20.0,
+        60.0,
+        60.0,
+        80.0,
+        80.0,
+        50.0,
+        50.0,
+        50.0,
+        50.0
     ],
     "damping": [
-        10.0,
-        10.0,
+        2.0,
+        2.0,
         3.0,
-        3.0,
-        10.0,
-        10.0,
-        1.5,
-        1.5,
-        5.0,
-        5.0,
-        1.0,
-        1.0,
-        10.0,
-        10.0,
+        2.0,
+        2.0,
+        2.5,
         1.0,
         1.0,
         2.5,
+        2.0,
+        2.0,
+        3.0,
+        3.0,
+        1.5,
+        1.5,
+        3.0,
+        3.0,
+        1.5,
+        1.5,
+        2.0,
+        2.0,
         2.5,
-        1.399999976158142,
-        1.399999976158142
+        2.5,
+        1.5,
+        1.5,
+        1.5,
+        1.5
     ]
 }

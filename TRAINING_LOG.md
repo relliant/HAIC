@@ -403,6 +403,35 @@ v9 和 v10 用的是**完全同一个 v8 checkpoint**（`alw7hil4:42000`，同�
   - 若 v11 的 priv_loss 依然卡在高位（类似 v10 的 2+）→ 坐实"termination 放宽导致探索范围变大"才是 priv_loss 偏高的原因，跟蒸馏方案（KL/MSE）无关，F14 得到双重验证
   - 若 v11 的 priv_loss 明显更低（接近 v9 的 1.08 或更低）→ 说明蒸馏方案和 termination 之间存在未预料的交互作用，需要重新分析
 
+#### v11 早期观察（step ~2656/76293 = 3.5%，2026-09-07）—— **F14 收敛到 v10 同一平台，起点不同的原因已查明**
+
+用户观察到"priv_loss 初始值比 v10 好一点，但过一段时间反而上升了"。逐 step 对比 v10/v11：
+
+| Step | v10 priv_loss | v11 priv_loss |
+|---|---|---|
+| 0（起点） | 13.46 | **4.31**（明显更低） |
+| 160 | — | 2.63（继续下探） |
+| 480 | 4.99 | 3.91（开始回升） |
+| 960 | 4.13 | 3.50 |
+| 1920 | 3.43 | 3.67 |
+| ~2650 | **~3.21** | **~3.22**（几乎重合） |
+
+- **起点差异的原因**：v8（KL-distill）Stage 1 训练时把 adapt_module 优化到极低 priv_loss（终值 0.122），但是在 `move_mybox.yaml` 严格 termination 约束的**窄状态分布**下达成的；切到 v9/v10 的宽松 recipe 后分布突变剧烈，priv_loss 炸到 13.46。`tlmxqrv4`（v11 用的老 teacher）训练时用的是更早、更宽松的配方，adapt_module 没有被逼到那么窄的分布，迁移冲击小得多（起点只到 4.31）
+- **后续回升到同一水平的原因**：不管从哪个 teacher 出发，只要 recipe 一样（尤其是 `cum_object_pos_error` 阈值放宽到 0.5），policy 自己探索出来的轨迹分布最终趋同，priv_loss 也趋同 —— 现在两条曲线在 step ~2650 已经基本重合（3.21 vs 3.22）
+- **意义**：这进一步支持 F14 —— priv_loss 的平台高度由 **termination 阈值决定的状态分布**决定，跟蒸馏方案（KL/MSE）关系不大，起点不同只是"从哪个分布出发"的差异，收敛后会被同一个新 recipe 的目标分布拉到同一区间
+- 训练只到 3.5%，按 F12 教训还早，需继续观察两条曲线是否**一直贴合到收敛**（贴合→F14 双重确证；后期分叉→说明还有别的因素）
+
+#### Student v10-continue — 45927（resume 冲更低 priv_loss）
+
+用户认为 v10 收敛时的 priv_loss（2.19）还能再降，起 continue：
+
+- Job: **45927**, wandb `yopqery1`, YAML: [jobs/haic_train_v10_continue.yaml](jobs/haic_train_v10_continue.yaml)
+- Checkpoint 源：**v10 (`0i18d171`) 的 `checkpoint_final.pt`**（100% 训完，success 91.4%, priv_loss 2.19）
+- 改动：**无**（task/termination override 与 v10 完全一致），只换 checkpoint_path，模式同 box_slope v5/v7 的 continue 做法
+- 技术要点：`scripts/train.py` 的训练循环是 `for i in range(total_iters)`（固定跑一整个 `cfg.total_frames` 对应的 iter 数），`env.set_progress(start_iter + i)` 只用来同步 env 内部 curriculum/进度计数，**不会因为 checkpoint 里的 `last_iter` 而缩短本次循环长度**。所以 resume 不需要改 `total_frames`，会再完整跑一轮 76293 iter，从 v10 结束的状态继续训
+- 已验证：VecNorm、`actor`/`actor_adapt`/`adapt_module`/`critic` 等全部子模块从 checkpoint 成功加载
+- 预期：观察 priv_loss 能否突破 v10 的 2.19 平台（继续下降 or 已经到达这个 recipe 下的真实下限）
+
 **总览**：rx_p2 mybox student 谱系：
 ```
 teacher tlmxqrv4 (88%) [MSE distill 时代, 无 residual]
@@ -417,6 +446,7 @@ teacher tlmxqrv4 (88%) [MSE distill 时代, 无 residual]
 v8 (38321) [F7-fix 1: KL distill teacher, Stage 1 from scratch, success 92.9%+] SUCCEEDED
     ├── v9 (40717) [F7-fix 1 + F8 + F9: KL distill teacher + v4 recipe + no residual] SUCCEEDED, success 64.4%, priv_loss 1.08
     └── v10 (41472) [同 v9 + F13: 放宽 object_pos_error termination 0.15→0.5] SUCCEEDED, success 91.4%, priv_loss 2.19
+          └── v10-continue (45927) [resume from checkpoint_final，冲更低 priv_loss] ← 训练中
 ```
 
 参考对照：G1 student v2 (`ymc396np`, priv_loss 0.341, success 92.2%, `cum_object_pos_error` 终止占比 0.8%)
