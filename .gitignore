@@ -171,6 +171,7 @@ artifacts/
 # assets
 *.ipynb
 *.mp4
+!docs/showcase/media/*.mp4
 
 # local scripts
 *.sh

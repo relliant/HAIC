@@ -15,7 +15,17 @@
 
 </div>
 
-This repository hosts the open-source release for the RSS 2026 paper HAIC: Humanoid Agile Object Interaction Control via Dynamics-Aware World Model.
+This fork extends the [RSS 2026 HAIC implementation](https://github.com/ldt29/HAIC) from Unitree G1 to TienKung and RxP2 for humanoid box handling.
+
+## TienKung and RxP2 in simulation
+
+| TienKung · lifting and setting down a box | RxP2 · carrying a box up a ramp |
+| --- | --- |
+| [![TienKung crouches, lifts a box with both hands, walks forward and sets it down](docs/showcase/media/tienkung-box.gif)](docs/showcase/media/tienkung-box.mp4) | [![RxP2 picks up a box and carries it up the ramp to the platform](docs/showcase/media/rxp2-slope.gif)](docs/showcase/media/rxp2-slope.mp4) |
+
+The clips replay the retargeted reference motions in MuJoCo. On TienKung, correcting the hip motion increased minimum knee spacing during the lift from **6.3 cm to 24.8 cm**. On RxP2, the box trajectory accounts for the shorter reach of its 27-DoF body and the height of the ramp.
+
+[**查看中文展示页** · All three videos, the TienKung before/after comparison, and slope training results](docs/showcase/README.md)
 
 ## News
 
@@ -53,7 +63,7 @@ git checkout v2.3.2
 
 # install haic
 cd ..
-git clone https://github.com/ldt29/HAIC
+git clone https://github.com/relliant/HAIC.git
 cd HAIC
 pip install -e .
 ```
